@@ -5,7 +5,6 @@
 # Uses its own compose project name and host ports, so it does not disturb a
 # stack you already have running.
 set -euo pipefail
-export MSYS_NO_PATHCONV=1
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 project="rewind-qs-$$"
