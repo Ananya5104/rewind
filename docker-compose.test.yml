@@ -31,6 +31,7 @@ services:
       - gocache:/root/.cache/go-build
     environment:
       REWIND_TEST_DATABASE_URL: postgres://rewind:rewind@postgres-test:5432/postgres?sslmode=disable
+      REWIND_TEST_ECHO: ${REWIND_TEST_ECHO:-}
     depends_on:
       postgres-test:
         condition: service_healthy

@@ -2,12 +2,13 @@
 // job queue.
 //
 // Execution model (replay): a workflow is ordinary code that calls
-// engine.Step and engine.Sleep. Each call is a "command" with a position
-// (0, 1, 2, ...). The first time a command runs, its result is appended to the
-// run's event history. Whenever the run is picked up again (after a crash, a
-// timer, a retry backoff) the workflow function is called from the top; each
-// command finds its recorded result and returns it without re-executing, until
-// the code reaches the first command with no result yet, which then runs live.
+// engine.Step, engine.Sleep and engine.WaitSignal. Each call is a "command"
+// with a position (0, 1, 2, ...). The first time a command runs, its result is
+// appended to the run's event history. Whenever the run is picked up again
+// (after a crash, a timer, a retry backoff, a signal) the workflow function is
+// called from the top; each command finds its recorded result and returns it
+// without re-executing, until the code reaches the first command with no
+// result yet, which then runs live.
 package engine
 
 import (
@@ -17,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,11 +27,11 @@ import (
 )
 
 // WorkflowFunc is a workflow definition. It must be deterministic: given the
-// same input and the same recorded step results it must make the same
-// sequence of Step/Sleep calls. All side effects belong inside steps.
+// same input and the same recorded results it must make the same sequence of
+// Step/Sleep/WaitSignal calls. All side effects belong inside steps.
 type WorkflowFunc func(ctx *Context, input json.RawMessage) (any, error)
 
-// Engine starts and inspects workflow runs.
+// Engine starts, signals, cancels and inspects workflow runs.
 type Engine struct {
 	store *Store
 }
@@ -64,6 +66,20 @@ func (e *Engine) Start(ctx context.Context, workflowType string, input any, opts
 	return opts.ID, nil
 }
 
+// Signal sends a named signal with a JSON-encodable payload to a running run.
+func (e *Engine) Signal(ctx context.Context, runID, name string, payload any) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return e.store.SendSignal(ctx, runID, name, raw)
+}
+
+// Cancel requests cancellation of a running run.
+func (e *Engine) Cancel(ctx context.Context, runID, reason string) error {
+	return e.store.RequestCancel(ctx, runID, reason)
+}
+
 // NewID returns a random UUIDv4 string.
 func NewID() string {
 	var b [16]byte
@@ -80,7 +96,7 @@ type Worker struct {
 	Name        string
 	Workflows   map[string]WorkflowFunc
 	Concurrency int
-	Lease       time.Duration // default 30s
+	Lease       time.Duration // default 30s; renewed by heartbeats every Lease/3
 	Poll        time.Duration // default 50ms
 	Logger      *slog.Logger
 }
@@ -128,7 +144,13 @@ func (w *Worker) handleTask(ctx context.Context, job queue.Job) error {
 		w.Logger.Warn("lost ownership of run; abandoning task", "run", p.RunID, "token", job.LeaseToken, "err", err)
 		return queue.ErrHandled
 	}
-	w.Logger.Error("workflow task failed; will retry", "run", p.RunID, "err", err)
+	var nd *NondeterminismError
+	if errors.As(err, &nd) {
+		w.Logger.Error("workflow code does not match history; run is blocked until compatible code is deployed",
+			"run", p.RunID, "err", err)
+	} else {
+		w.Logger.Error("workflow task failed; will retry", "run", p.RunID, "err", err)
+	}
 	_ = w.Engine.store.RecordTaskError(context.Background(), p.RunID, err.Error())
 	return err
 }
@@ -142,56 +164,85 @@ func (w *Worker) executeTask(ctx context.Context, job queue.Job, runID string) e
 	if run.Status != StatusRunning {
 		return queue.CompleteWith(ctx, s.pool, job) // stale task for a finished run
 	}
-	fn, ok := w.Workflows[run.WorkflowType]
-	if !ok {
-		return fmt.Errorf("no workflow registered for type %q on this worker", run.WorkflowType)
-	}
 	events, err := s.History(ctx, runID)
 	if err != nil {
 		return err
+	}
+	hist := newHistory(events)
+	if run.CancelRequested {
+		return w.finishCancelled(ctx, run, job, hist)
+	}
+	fn, ok := w.Workflows[run.WorkflowType]
+	if !ok {
+		return fmt.Errorf("no workflow registered for type %q on this worker", run.WorkflowType)
 	}
 	clock, err := newClock(ctx, s)
 	if err != nil {
 		return err
 	}
+
+	// The task context is cancelled when a heartbeat finds the lease gone or
+	// the run cancelled, so long-running steps can stop early.
+	taskCtx, cancelTask := context.WithCancelCause(ctx)
+	defer cancelTask(nil)
+	var cancelRequested atomic.Bool
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		w.heartbeat(taskCtx, cancelTask, &cancelRequested, runID, job)
+	}()
+	defer func() { cancelTask(nil); <-hbDone }()
+
 	wctx := &Context{
-		ctx:   ctx,
+		ctx:   taskCtx,
 		runID: runID,
-		hist:  newHistory(events),
+		hist:  hist,
 		clock: clock,
 		append: func(ev *Event) error {
-			if err := s.Append(ctx, runID, job, ev); err != nil {
+			if err := s.Append(taskCtx, runID, job, ev); err != nil {
 				return infraError{err}
 			}
 			return nil
 		},
+		consumeSignal: func(name string, ev *Event) (bool, error) {
+			found, err := s.consumeSignal(taskCtx, runID, job, name, ev)
+			if err != nil {
+				return false, infraError{err}
+			}
+			return found, nil
+		},
+		cancelled: cancelRequested.Load,
 	}
 
 	result, wfErr := callWorkflow(fn, wctx, run.Input)
-
-	finishCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
-	if wctx.suspended {
-		return s.Suspend(finishCtx, runID, job, wctx.wakeAt)
+	if wfErr == nil && !wctx.suspended {
+		wfErr = wctx.checkFinished()
 	}
+
+	var nd *NondeterminismError
+	switch {
+	case errors.As(wctx.fatal, &nd):
+		// Checked first: user code may have swallowed the error. Nothing was
+		// written after the mismatch; fail the task so it is retried later.
+		return nd
+	case errors.Is(wctx.fatal, ErrCancelled) || (wfErr != nil && cancelRequested.Load()):
+		return w.finishCancelled(ctx, run, job, wctx.hist)
+	case wctx.suspended:
+		return s.Suspend(ctx, runID, job, wctx.wakeAt)
+	}
+
 	if wfErr != nil {
-		var se *StepError
 		var pe *panicError
-		switch {
-		case errors.As(wfErr, &pe), errors.Is(wfErr, ErrHistoryConflict), errors.Is(wfErr, queue.ErrLeaseLost),
-			ctx.Err() != nil, isInfraError(wfErr):
+		if errors.As(wfErr, &pe) || isInfraError(wfErr) || errors.Is(wfErr, queue.ErrLeaseLost) ||
+			errors.Is(wfErr, ErrHistoryConflict) || taskCtx.Err() != nil {
 			// Not the workflow's decision to fail: a bug or an infrastructure
-			// problem. Fail the task so it is retried (possibly after a fix
-			// is deployed); history is untouched.
+			// problem. Fail the task so it is retried (possibly after a fix is
+			// deployed); history is untouched.
 			return wfErr
-		case errors.As(wfErr, &se):
-			fallthrough
-		default:
-			ev := &Event{Seq: wctx.hist.nextSeq(), Type: EventWorkflowFailed,
-				Payload: mustJSON(WorkflowFailedPayload{Error: wfErr.Error()})}
-			return s.FinishRun(finishCtx, runID, job, ev, StatusFailed, nil, wfErr.Error())
 		}
+		ev := &Event{Seq: wctx.hist.nextSeq(), Type: EventWorkflowFailed,
+			Payload: mustJSON(WorkflowFailedPayload{Error: wfErr.Error()})}
+		return s.FinishRun(ctx, runID, job, ev, StatusFailed, nil, wfErr.Error())
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -199,7 +250,52 @@ func (w *Worker) executeTask(ctx context.Context, job queue.Job, runID string) e
 	}
 	ev := &Event{Seq: wctx.hist.nextSeq(), Type: EventWorkflowCompleted,
 		Payload: mustJSON(WorkflowCompletedPayload{Result: raw})}
-	return s.FinishRun(finishCtx, runID, job, ev, StatusCompleted, raw, "")
+	return s.FinishRun(ctx, runID, job, ev, StatusCompleted, raw, "")
+}
+
+func (w *Worker) finishCancelled(ctx context.Context, run Run, job queue.Job, h *history) error {
+	reason := run.CancelReason
+	if reason == "" {
+		// Cancel was requested after this task loaded the run; reload the reason.
+		if r, err := w.Engine.store.GetRun(context.WithoutCancel(ctx), run.ID); err == nil {
+			reason = r.CancelReason
+		}
+	}
+	ev := &Event{Seq: h.nextSeq(), Type: EventWorkflowCancelled, Payload: mustJSON(WorkflowCancelledPayload{Reason: reason})}
+	return w.Engine.store.FinishRun(ctx, run.ID, job, ev, StatusCancelled, nil, "cancelled: "+reason)
+}
+
+// heartbeat renews the task's lease every Lease/3 until ctx ends. If the lease
+// is gone (we were frozen or partitioned and someone else took the run), it
+// cancels the task context with ErrLeaseLost. If cancellation was requested,
+// it sets the flag and cancels the task context so steps stop early.
+func (w *Worker) heartbeat(ctx context.Context, cancelTask context.CancelCauseFunc, cancelRequested *atomic.Bool, runID string, job queue.Job) {
+	t := time.NewTicker(w.Lease / 3)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		hbCtx, cancel := context.WithTimeout(ctx, w.Lease/3)
+		cr, err := w.Engine.store.heartbeat(hbCtx, runID, job, w.Lease)
+		cancel()
+		switch {
+		case errors.Is(err, queue.ErrLeaseLost):
+			w.Logger.Warn("heartbeat: lease lost", "run", runID, "token", job.LeaseToken)
+			cancelTask(queue.ErrLeaseLost)
+			return
+		case err != nil:
+			if ctx.Err() == nil {
+				w.Logger.Warn("heartbeat failed; will retry", "run", runID, "err", err)
+			}
+		case cr:
+			cancelRequested.Store(true)
+			cancelTask(ErrCancelled)
+			return
+		}
+	}
 }
 
 type panicError struct{ v any }

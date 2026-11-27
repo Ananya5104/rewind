@@ -171,6 +171,85 @@ while its keyed side effect happens once.
 
 ---
 
+## Step 2 — Correctness under failure
+
+### D-2.1 Fencing: every history write locks the task row and checks the token
+- **Chosen:** in the same transaction as each append,
+  `SELECT 1 FROM jobs WHERE id=$job AND lease_token=$token AND status='running' FOR NO KEY UPDATE`.
+  No row => `ErrLeaseLost`, rollback. While the row is locked, `Claim`
+  (SKIP LOCKED) passes over it, so a lease cannot change hands between the
+  check and the commit.
+- **Why the primary key isn't enough:** `(run_id, seq)` only catches a stale
+  writer if the new owner has *already* written that seq. A frozen worker that
+  wakes up before the new owner writes would win the race and the new owner
+  would be the one rejected. `TestFrozenWorkerStaleWriteIsRejected` builds
+  exactly that situation and asserts history has 3 events when A is rejected.
+- **Alternative:** compare-and-set on a per-run version column. Equivalent
+  safety, but the lease token already exists and already means "who owns this".
+- `FOR NO KEY UPDATE` rather than `FOR UPDATE`: it doesn't block inserts into
+  tables with foreign keys to `jobs` (none today) and is the lighter lock that
+  still conflicts with the claimer's `UPDATE`.
+
+### D-2.2 Writes are decided by the database, not by the worker's belief
+Appends run on a context detached from the task's cancellation
+(`context.WithoutCancel` + timeout). A worker that *thinks* it lost its lease
+(heartbeat failed) still lets the database decide; a worker that *thinks* it
+owns the lease can still be rejected. One authority, no split-brain logic.
+
+### D-2.3 Heartbeats extend the lease every Lease/3 and cancel the step on loss
+- Three heartbeats per lease tolerates one or two slow/failed heartbeats.
+- If the heartbeat finds the lease gone, it cancels the task context with
+  cause `ErrLeaseLost`, so long steps that honour `ctx` stop doing useless work.
+  It cannot stop a step that ignores `ctx` — fencing still stops its write.
+- The heartbeat also reads `cancel_requested`, so cancellation reaches a
+  running step within Lease/3 without a separate channel.
+
+### D-2.4 Nondeterminism detection by (kind, name) per command position
+- At each command, the first recorded event for that position must have the
+  same kind (step / sleep / signal wait) and name. When the workflow returns,
+  history must not contain more commands than the code made.
+- **On mismatch:** no write happens (the error is sticky on the Context, so
+  even code that swallows it can't append later), the *task* fails with a
+  message naming the position, what history has and what the code asked for,
+  and the run stays `running` with that message in `workflow_runs.error`. The
+  task retries with backoff, so rolling back the deploy resumes the run.
+- **Alternatives:** fail the run permanently (loses work over a deploy
+  mistake); hash the workflow source (catches harmless changes too, e.g.
+  comments); explicit versioning API (`GetVersion` in Temporal) — the proper
+  way to *evolve* in-flight workflows, out of scope here and listed in Known limits.
+- **What it can't detect:** changes that keep names and kinds but change
+  behaviour (e.g. different inputs to the same step). Step inputs are not
+  recorded, so they can't be compared.
+
+### D-2.5 Signals: an inbox table, delivered into history by the lease holder
+- `Signal` inserts into `workflow_signals` and wakes the run. The worker
+  delivers a signal into history (`SignalReceived`) when code calls
+  `WaitSignal(name)`, in one fenced transaction that also marks it consumed.
+- **Why not let the sender append to history directly:** history would have
+  two writers (API and worker) racing on `seq`; every race would cost a task.
+  With an inbox, history keeps a single writer (whoever holds the lease), and
+  the *order* in which signals are consumed is recorded, so replay is
+  deterministic.
+- Oldest-first per name; each signal delivered exactly once (consumed mark and
+  history append commit together).
+
+### D-2.6 The wake flag closes the "signal during a running task" race
+If a signal arrives after the task checked the inbox but before it parked
+itself, parking for "never" would lose the wake-up. `WakeKeyed` sets
+`jobs.wake = true` on a running task; `RescheduleWith` then uses `now()`
+instead of the planned time. Claim clears the flag (the new task reads the
+inbox anyway). All three statements touch the same row, so row locking orders them.
+
+### D-2.7 Cancellation is cooperative and recorded
+`Cancel` sets `cancel_requested` and wakes the run. It takes effect at the next
+command boundary, at the next heartbeat for a running step (step context
+cancelled), or at the start of the next task. The run ends with
+`WorkflowCancelled{reason}` and status `cancelled`. An attempt interrupted by
+cancellation is not recorded as a step failure. No compensation/cleanup hooks
+(out of scope).
+
+---
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.
@@ -179,3 +258,5 @@ Real bugs found while building, in the order they were found.
 |---|------|---------|------------|-----|
 | B-1 | 1 | `TestDurableTimerSurvivesWorkerRestart`: task `run_at` was 0.4µs earlier than `fire_at` in history | Go times carry nanoseconds. `fire_at` went into JSON with nanoseconds; `jobs.run_at` (timestamptz) keeps microseconds. The task could wake fractionally before `fire_at`, see the timer not due, and park again: one wasted wake-up per timer | Truncate the engine clock to microseconds (`newClock`, `internal/engine/engine.go`) |
 | B-2 | 1 | (tooling) DECISIONS.md truncated to 0 bytes while editing | A Python edit script on Windows used the cp1252 default encoding and failed on a non-ASCII character after opening the file for writing | Restored from git; all scripted edits now run with `PYTHONUTF8=1`. Not a product bug, logged for honesty |
+| B-3 | 2 | `TestFrozenWorkerStaleWriteIsRejected`: the resumed stale worker's write failed with `context canceled` instead of a fencing rejection | `Store.inTx` created a detached write context but the transaction callbacks closed over the caller's context. The heartbeat had already cancelled that context, so the write died locally before reaching the fencing check. Safe by accident, but it meant (a) the fencing path was not what protected us and (b) legitimate writes after a cancellation could fail the same way | `inTx` now passes its write context into the callback (`fn(ctx, tx)`), and the test asserts the rejection reason is `lease lost` |
+| B-4 | 2 | (tooling) SIGSTOP test timed out: worker never printed its hold marker | A scripted edit that added the hold point to the test worker silently did not apply (escaped `\n` in the search string did not match); the build used the old code | Applied the edit with an exact-match tool; the test caught it, which is what tests are for |

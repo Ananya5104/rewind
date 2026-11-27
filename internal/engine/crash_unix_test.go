@@ -144,3 +144,68 @@ func TestCrashAfterSideEffectBeforeSaveReRunsStep(t *testing.T) {
 		}
 	}
 }
+
+// Done-when check for step 2: worker A is frozen with SIGSTOP in the middle of
+// step 3. Its lease expires and worker B takes the run over and is itself
+// inside step 3 (it has not saved it yet) when A is resumed with SIGCONT. A's
+// step finishes and A tries to save it as event #4. Nothing newer than #3
+// exists, so the (run_id, seq) key alone would accept A's write. The fencing
+// check rejects it because A's lease token is no longer current. B then
+// finishes the run, and every event after #3 carries B's token.
+func TestFrozenWorkerStaleWriteIsRejected(t *testing.T) {
+	ctx := context.Background()
+	d := testutil.NewDB(t)
+	crashTables(t, d)
+	bin := testutil.BuildBinary(t, "internal/testprocs/wfworker")
+	eng := engine.New(d.Pool)
+	id, err := eng.Start(ctx, "five", map[string]string{"prefix": "go"}, engine.StartOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := testutil.StartProcess(t, bin, map[string]string{
+		"DATABASE_URL": d.URL, "LEASE_MS": "1000", "WORKER_NAME": "A", "HOLD_AT": "mid:3", "HOLD_MS": "1500",
+	})
+	a.WaitLine(t, "AT mid:3", 30*time.Second)
+	if err := syscall.Kill(a.Cmd.Process.Pid, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	var tokenA int64
+	_ = d.Pool.QueryRow(ctx, `SELECT lease_token FROM jobs WHERE key = 'run:' || $1`, id).Scan(&tokenA)
+
+	b := testutil.StartProcess(t, bin, map[string]string{
+		"DATABASE_URL": d.URL, "LEASE_MS": "1000", "WORKER_NAME": "B", "HOLD_AT": "mid:3", "HOLD_MS": "5000",
+	})
+	b.WaitLine(t, "AT mid:3", 30*time.Second) // B owns the run and is inside step 3
+	var tokenB int64
+	_ = d.Pool.QueryRow(ctx, `SELECT lease_token FROM jobs WHERE key = 'run:' || $1`, id).Scan(&tokenB)
+	if tokenB <= tokenA {
+		t.Fatalf("B did not take over: tokens A=%d B=%d", tokenA, tokenB)
+	}
+
+	if err := syscall.Kill(a.Cmd.Process.Pid, syscall.SIGCONT); err != nil {
+		t.Fatal(err)
+	}
+	line := a.WaitContains(t, 15*time.Second, "lost ownership of run", "lease lost")
+	var maxSeq int
+	_ = d.Pool.QueryRow(ctx, `SELECT max(seq) FROM workflow_events WHERE run_id = $1`, id).Scan(&maxSeq)
+	if maxSeq != 3 {
+		t.Fatalf("when A's write was rejected, history had %d events; the test needs B not to have "+
+			"written #4 yet so that only fencing (not the primary key) could reject A", maxSeq)
+	}
+	t.Logf("A after SIGCONT: %s", line)
+
+	run := waitStatus(t, eng, id, engine.StatusCompleted, 30*time.Second)
+	if string(run.Result) != `"go>1>2>3>4>5"` {
+		t.Fatalf("result = %s", run.Result)
+	}
+	evs, _ := eng.Store().History(ctx, id)
+	if len(evs) != 7 {
+		t.Fatalf("history has %d events, want 7", len(evs))
+	}
+	for _, e := range evs[3:] {
+		if e.LeaseToken == nil || *e.LeaseToken != tokenB {
+			t.Errorf("event #%d %s written with token %v, want B's token %d", e.Seq, e.Type, e.LeaseToken, tokenB)
+		}
+	}
+}

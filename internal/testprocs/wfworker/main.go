@@ -14,12 +14,19 @@
 //	"mid:k"  inside step k, after its side effect, before its result is saved
 //
 // When it pauses it prints "PAUSED <where>" on stdout.
+//
+// HOLD_AT / HOLD_MS: at the same kind of point, print "AT <where>" and sleep
+// HOLD_MS, then continue normally. Used by the SIGSTOP test to freeze a worker
+// in the middle of a step, and to keep a second worker busy inside a step.
+//
+// Log lines (slog text format) also go to stdout so tests can wait for them.
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strconv"
@@ -32,12 +39,20 @@ import (
 	"rewind/internal/engine"
 )
 
-var pauseAt = os.Getenv("PAUSE_AT")
+var (
+	pauseAt = os.Getenv("PAUSE_AT")
+	holdAt  = os.Getenv("HOLD_AT")
+)
 
 func pause(where string) {
 	if pauseAt == where {
 		fmt.Printf("PAUSED %s\n", where)
 		select {}
+	}
+	if holdAt == where {
+		ms, _ := strconv.Atoi(os.Getenv("HOLD_MS"))
+		fmt.Printf("AT %s\n", where)
+		time.Sleep(time.Duration(ms) * time.Millisecond)
 	}
 }
 
@@ -96,6 +111,7 @@ func main() {
 		Workflows: map[string]engine.WorkflowFunc{"five": five(pool)},
 		Lease:     time.Duration(leaseMs) * time.Millisecond,
 		Poll:      20 * time.Millisecond,
+		Logger:    slog.New(slog.NewTextHandler(os.Stdout, nil)),
 	}
 	fmt.Println("READY")
 	if err := w.Run(ctx); err != nil {

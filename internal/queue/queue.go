@@ -177,6 +177,7 @@ func (q *Queue) Claim(ctx context.Context, queue, owner string, lease time.Durat
 				lease_owner = $2,
 				lease_token = nextval('lease_token_seq'),
 				lease_expires_at = now() + $3 * interval '1 microsecond',
+				wake = false,
 				updated_at = now()
 			WHERE id = ANY($1)
 			RETURNING id, queue, payload, attempts, max_attempts, lease_owner,
@@ -235,13 +236,15 @@ func EnqueueKeyed(ctx context.Context, db DBTX, queue, key string, payload any, 
 }
 
 // RescheduleWith releases the lease and makes the job claimable again at
-// runAt (database time). Unlike Fail it is not a failure: the attempt counter
+// runAt (database time), or immediately if someone set the job's wake flag
+// while it was running (see Wake). Unlike Fail it is not a failure: the attempt counter
 // is reset, because the job did its work and simply has more to do later.
 // Fenced like Complete.
 func RescheduleWith(ctx context.Context, db DBTX, job Job, runAt time.Time) error {
 	tag, err := db.Exec(ctx, `
 		UPDATE jobs SET status = 'pending', attempts = 0, lease_owner = NULL, lease_expires_at = NULL,
-			run_at = $3, last_error = NULL, updated_at = now()
+			run_at = CASE WHEN wake THEN now() ELSE $3 END, wake = false,
+			last_error = NULL, updated_at = now()
 		WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
 		job.ID, job.LeaseToken, runAt)
 	if err != nil {
@@ -251,6 +254,50 @@ func RescheduleWith(ctx context.Context, db DBTX, job Job, runAt time.Time) erro
 		return ErrLeaseLost
 	}
 	return nil
+}
+
+// ExtendLease is a heartbeat: it pushes the lease deadline to now()+lease if
+// the caller still holds the lease, and returns the new deadline. A worker
+// that gets ErrLeaseLost must stop working on the job.
+func ExtendLease(ctx context.Context, db DBTX, job Job, lease time.Duration) (time.Time, error) {
+	var until time.Time
+	err := db.QueryRow(ctx, `
+		UPDATE jobs SET lease_expires_at = now() + $3 * interval '1 microsecond', updated_at = now()
+		WHERE id = $1 AND lease_token = $2 AND status = 'running'
+		RETURNING lease_expires_at`, job.ID, job.LeaseToken, lease.Microseconds()).Scan(&until)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return until, ErrLeaseLost
+	}
+	return until, err
+}
+
+// LockLease locks the job row for the rest of the caller's transaction and
+// checks that the caller still holds the lease. While the lock is held nobody
+// can claim the job (Claim skips locked rows), so every write the caller makes
+// in the same transaction is protected by the fencing token: either the
+// transaction commits while the lease is ours, or it is rejected.
+func LockLease(ctx context.Context, tx DBTX, job Job) error {
+	var one int
+	err := tx.QueryRow(ctx, `
+		SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'running'
+		FOR NO KEY UPDATE`, job.ID, job.LeaseToken).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLeaseLost
+	}
+	return err
+}
+
+// WakeKeyed makes the keyed job run as soon as possible: a pending job becomes
+// due now; a running job gets its wake flag set so that rescheduling it later
+// makes it due now. Finished jobs are not touched.
+func WakeKeyed(ctx context.Context, db DBTX, key string) error {
+	_, err := db.Exec(ctx, `
+		UPDATE jobs SET
+			run_at = CASE WHEN status = 'pending' THEN LEAST(run_at, now()) ELSE run_at END,
+			wake = (status = 'running'),
+			updated_at = now()
+		WHERE key = $1 AND status <> 'done'`, key)
+	return err
 }
 
 // Complete marks the job done. It succeeds only if the caller still holds the

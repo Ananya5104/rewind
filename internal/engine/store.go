@@ -16,16 +16,18 @@ import (
 
 // Run is a row of workflow_runs.
 type Run struct {
-	ID           string          `json:"id"`
-	WorkflowType string          `json:"workflow_type"`
-	TaskQueue    string          `json:"task_queue"`
-	Input        json.RawMessage `json:"input"`
-	Status       string          `json:"status"`
-	Result       json.RawMessage `json:"result,omitempty"`
-	Error        string          `json:"error,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
-	CompletedAt  *time.Time      `json:"completed_at,omitempty"`
+	ID              string          `json:"id"`
+	WorkflowType    string          `json:"workflow_type"`
+	TaskQueue       string          `json:"task_queue"`
+	Input           json.RawMessage `json:"input"`
+	Status          string          `json:"status"`
+	Result          json.RawMessage `json:"result,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	CancelRequested bool            `json:"cancel_requested"`
+	CancelReason    string          `json:"cancel_reason,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
 }
 
 // Run statuses.
@@ -33,17 +35,20 @@ const (
 	StatusRunning   = "running"
 	StatusCompleted = "completed"
 	StatusFailed    = "failed"
+	StatusCancelled = "cancelled"
 )
 
-// ErrRunExists is returned by Start when a run with the requested id exists.
-var ErrRunExists = errors.New("engine: workflow run already exists")
-
-// ErrRunNotFound is returned when a run id is unknown.
-var ErrRunNotFound = errors.New("engine: workflow run not found")
-
-// ErrHistoryConflict means another writer appended an event with the sequence
-// number this writer expected to use. The writer's view of history is stale.
-var ErrHistoryConflict = errors.New("engine: history conflict (concurrent append)")
+var (
+	// ErrRunExists is returned by Start when a run with the requested id exists.
+	ErrRunExists = errors.New("engine: workflow run already exists")
+	// ErrRunNotFound is returned when a run id is unknown.
+	ErrRunNotFound = errors.New("engine: workflow run not found")
+	// ErrRunFinished is returned when signalling or cancelling a finished run.
+	ErrRunFinished = errors.New("engine: workflow run already finished")
+	// ErrHistoryConflict means another writer appended an event with the
+	// sequence number this writer expected to use: its view is stale.
+	ErrHistoryConflict = errors.New("engine: history conflict (concurrent append)")
+)
 
 // Store is the Postgres persistence layer for runs and their histories.
 type Store struct {
@@ -93,15 +98,19 @@ func (s *Store) CreateRun(ctx context.Context, id, workflowType, taskQueue strin
 
 func taskKey(runID string) string { return "run:" + runID }
 
+const runColumns = `id, workflow_type, task_queue, input, status, result, coalesce(error, ''),
+	cancel_requested, coalesce(cancel_reason, ''), created_at, updated_at, completed_at`
+
+func scanRun(row pgx.Row) (Run, error) {
+	var r Run
+	err := row.Scan(&r.ID, &r.WorkflowType, &r.TaskQueue, &r.Input, &r.Status, &r.Result, &r.Error,
+		&r.CancelRequested, &r.CancelReason, &r.CreatedAt, &r.UpdatedAt, &r.CompletedAt)
+	return r, err
+}
+
 // GetRun loads one run.
 func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
-	var r Run
-	err := s.pool.QueryRow(ctx, `
-		SELECT id, workflow_type, task_queue, input, status, result, coalesce(error, ''),
-		       created_at, updated_at, completed_at
-		FROM workflow_runs WHERE id = $1`, id).Scan(
-		&r.ID, &r.WorkflowType, &r.TaskQueue, &r.Input, &r.Status, &r.Result, &r.Error,
-		&r.CreatedAt, &r.UpdatedAt, &r.CompletedAt)
+	r, err := scanRun(s.pool.QueryRow(ctx, `SELECT `+runColumns+` FROM workflow_runs WHERE id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, ErrRunNotFound
 	}
@@ -136,7 +145,15 @@ func (s *Store) now(ctx context.Context) (time.Time, error) {
 }
 
 // appendEvent writes ev as event number ev.Seq of the run, within tx.
+//
+// Fencing: before writing, it locks the run's task row and checks that job's
+// lease token is still the current one (queue.LockLease). A worker that lost
+// its lease — frozen, partitioned, or just slow — gets ErrLeaseLost and its
+// write is rolled back, even if no newer event has been written yet.
 func appendEvent(ctx context.Context, tx pgx.Tx, runID string, job queue.Job, ev *Event) error {
+	if err := queue.LockLease(ctx, tx, job); err != nil {
+		return err
+	}
 	err := tx.QueryRow(ctx, `
 		INSERT INTO workflow_events (run_id, seq, type, command_id, name, payload, lease_token)
 		VALUES ($1, $2, $3, $4, nullif($5, ''), $6, $7)
@@ -150,56 +167,61 @@ func appendEvent(ctx context.Context, tx pgx.Tx, runID string, job queue.Job, ev
 	return err
 }
 
-// Append durably records one event for the run whose task job holds.
-func (s *Store) Append(ctx context.Context, runID string, job queue.Job, ev *Event) error {
+// writeCtx detaches a write from the task's cancellation (the task context is
+// cancelled when a heartbeat notices the lease is gone or a cancel request
+// arrives) but keeps a deadline. Whether a write is allowed is decided by the
+// fencing check in the database, not by what this worker believes.
+func writeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+}
+
+// inTx runs fn in a transaction on a write context derived from ctx (see
+// writeCtx). fn must use the context it is given, not the caller's: the
+// caller's may already be cancelled (bug B-3 in DECISIONS.md).
+func (s *Store) inTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	ctx, cancel := writeCtx(ctx)
+	defer cancel()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := appendEvent(ctx, tx, runID, job, ev); err != nil {
+	if err := fn(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// Append durably records one event for the run whose task job holds.
+func (s *Store) Append(ctx context.Context, runID string, job queue.Job, ev *Event) error {
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return appendEvent(ctx, tx, runID, job, ev) })
 }
 
 // FinishRun appends the terminal event, sets the run's final status, and marks
 // its task done, atomically.
 func (s *Store) FinishRun(ctx context.Context, runID string, job queue.Job, ev *Event, status string, result json.RawMessage, errMsg string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := appendEvent(ctx, tx, runID, job, ev); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4, ''),
-			updated_at = now(), completed_at = now()
-		WHERE id = $1`, runID, status, result, errMsg); err != nil {
-		return err
-	}
-	if err := queue.CompleteWith(ctx, tx, job); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := appendEvent(ctx, tx, runID, job, ev); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4, ''),
+				updated_at = now(), completed_at = now()
+			WHERE id = $1`, runID, status, result, errMsg); err != nil {
+			return err
+		}
+		return queue.CompleteWith(ctx, tx, job)
+	})
 }
 
 // Suspend releases the run's task until wakeAt (database time).
 func (s *Store) Suspend(ctx context.Context, runID string, job queue.Job, wakeAt time.Time) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if _, err := tx.Exec(ctx, `UPDATE workflow_runs SET error = NULL, updated_at = now() WHERE id = $1`, runID); err != nil {
-		return err
-	}
-	if err := queue.RescheduleWith(ctx, tx, job, wakeAt); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE workflow_runs SET error = NULL, updated_at = now() WHERE id = $1`, runID); err != nil {
+			return err
+		}
+		return queue.RescheduleWith(ctx, tx, job, wakeAt)
+	})
 }
 
 // RecordTaskError stores the latest task-level error on a running run so that
@@ -211,4 +233,99 @@ func (s *Store) RecordTaskError(ctx context.Context, runID, msg string) error {
 		return fmt.Errorf("record task error: %w", err)
 	}
 	return nil
+}
+
+// lockRunningRun locks a run row and checks it is still running.
+func lockRunningRun(ctx context.Context, tx pgx.Tx, runID string) error {
+	var status string
+	err := tx.QueryRow(ctx, `SELECT status FROM workflow_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrRunNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != StatusRunning {
+		return ErrRunFinished
+	}
+	return nil
+}
+
+// SendSignal puts a signal in the run's inbox and wakes the run. The signal
+// enters history when the workflow code next waits for a signal of that name.
+func (s *Store) SendSignal(ctx context.Context, runID, name string, payload json.RawMessage) error {
+	if len(payload) == 0 {
+		payload = json.RawMessage("null")
+	}
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockRunningRun(ctx, tx, runID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO workflow_signals (run_id, name, payload) VALUES ($1, $2, $3)`,
+			runID, name, payload); err != nil {
+			return err
+		}
+		return queue.WakeKeyed(ctx, tx, taskKey(runID))
+	})
+}
+
+// RequestCancel asks a run to stop. The worker executing the run notices at
+// its next heartbeat or command boundary; a waiting run is woken to notice.
+func (s *Store) RequestCancel(ctx context.Context, runID, reason string) error {
+	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lockRunningRun(ctx, tx, runID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE workflow_runs SET cancel_requested = true, cancel_reason = $2, updated_at = now()
+			WHERE id = $1`, runID, reason); err != nil {
+			return err
+		}
+		return queue.WakeKeyed(ctx, tx, taskKey(runID))
+	})
+}
+
+// consumeSignal delivers the oldest undelivered signal called name into the
+// run's history as event ev (a SignalReceived for the waiting command). The
+// append and the "consumed" mark happen in one fenced transaction, so a signal
+// is delivered exactly once. found=false means the inbox has no such signal.
+func (s *Store) consumeSignal(ctx context.Context, runID string, job queue.Job, name string, ev *Event) (bool, error) {
+	found := false
+	err := s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := queue.LockLease(ctx, tx, job); err != nil {
+			return err
+		}
+		var id int64
+		var payload json.RawMessage
+		err := tx.QueryRow(ctx, `
+			SELECT id, payload FROM workflow_signals
+			WHERE run_id = $1 AND name = $2 AND consumed_seq IS NULL
+			ORDER BY id LIMIT 1 FOR UPDATE`, runID, name).Scan(&id, &payload)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ev.Payload = mustJSON(SignalReceivedPayload{SignalID: id, Value: payload})
+		if err := appendEvent(ctx, tx, runID, job, ev); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE workflow_signals SET consumed_seq = $2 WHERE id = $1`, id, ev.Seq); err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	return found && err == nil, err
+}
+
+// heartbeat extends the task lease and reports whether cancellation of the
+// run has been requested.
+func (s *Store) heartbeat(ctx context.Context, runID string, job queue.Job, lease time.Duration) (cancelRequested bool, err error) {
+	if _, err := queue.ExtendLease(ctx, s.pool, job, lease); err != nil {
+		return false, err
+	}
+	err = s.pool.QueryRow(ctx, `SELECT cancel_requested FROM workflow_runs WHERE id = $1`, runID).Scan(&cancelRequested)
+	return cancelRequested, err
 }

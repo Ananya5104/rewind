@@ -16,9 +16,34 @@ const (
 	EventStepFailed        EventType = "StepFailed" // one failed attempt; Final=true means no more retries
 	EventTimerStarted      EventType = "TimerStarted"
 	EventTimerFired        EventType = "TimerFired"
+	EventSignalReceived    EventType = "SignalReceived"
 	EventWorkflowCompleted EventType = "WorkflowCompleted"
 	EventWorkflowFailed    EventType = "WorkflowFailed"
+	EventWorkflowCancelled EventType = "WorkflowCancelled"
 )
+
+// commandKind is what kind of workflow call produced an event. Replay checks
+// that the code makes the same kind of call, with the same name, at each
+// position as the history says it did.
+type commandKind string
+
+const (
+	kindStep   commandKind = "step"
+	kindTimer  commandKind = "sleep"
+	kindSignal commandKind = "signal wait"
+)
+
+func kindOf(t EventType) commandKind {
+	switch t {
+	case EventStepCompleted, EventStepFailed:
+		return kindStep
+	case EventTimerStarted, EventTimerFired:
+		return kindTimer
+	case EventSignalReceived:
+		return kindSignal
+	}
+	return ""
+}
 
 // Event is one row of workflow_events.
 type Event struct {
@@ -55,6 +80,13 @@ type (
 	WorkflowFailedPayload struct {
 		Error string `json:"error"`
 	}
+	SignalReceivedPayload struct {
+		SignalID int64           `json:"signal_id"`
+		Value    json.RawMessage `json:"value"`
+	}
+	WorkflowCancelledPayload struct {
+		Reason string `json:"reason"`
+	}
 )
 
 // history is a run's events indexed for replay.
@@ -79,6 +111,9 @@ func (h *history) add(e Event) {
 }
 
 func (h *history) nextSeq() int { return len(h.events) + 1 }
+
+// commandCount is the number of distinct commands recorded in history.
+func (h *history) commandCount() int { return len(h.byCommand) }
 
 // find returns the last event of type t recorded for command id, if any.
 func (h *history) find(cmd int, t EventType) (Event, bool) {
