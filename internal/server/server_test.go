@@ -1,0 +1,191 @@
+package server_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"testing"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	pb "rewind/gen/rewindv1"
+	"rewind/internal/engine"
+	"rewind/internal/server"
+	"rewind/internal/testutil"
+)
+
+func startServer(t *testing.T, fallback time.Duration) (pb.RewindClient, *testutil.DB) {
+	c, d, _ := startServerN(t, fallback)
+	return c, d
+}
+
+func startServerN(t *testing.T, fallback time.Duration) (pb.RewindClient, *testutil.DB, *server.Notifier) {
+	t.Helper()
+	d := testutil.NewDB(t)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	n := server.NewNotifier(d.URL, log)
+	go n.Run(ctx)
+	srv := server.New(engine.New(d.Pool), n, log)
+	srv.PollFallback = fallback
+	gs := grpc.NewServer()
+	pb.RegisterRewindServer(gs, srv)
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(gs.Stop)
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	time.Sleep(200 * time.Millisecond) // let the notifier LISTEN
+	return pb.NewRewindClient(conn), d, n
+}
+
+func poll(t *testing.T, c pb.RewindClient, waitMs int32) *pb.PollTaskResponse {
+	t.Helper()
+	r, err := c.PollTask(context.Background(), &pb.PollTaskRequest{TaskQueue: "default", WorkerIdentity: "t", LeaseMs: 30000, WaitMs: waitMs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func stepEvent(seq, cmd int32) *pb.Event {
+	return &pb.Event{Seq: seq, Type: "StepCompleted", CommandId: cmd, Name: "s", PayloadJson: `{"output":1}`}
+}
+
+// A long poll is woken by NOTIFY when a run starts, not by the fallback timer
+// (set to 30s here).
+func TestPollIsWokenByNotify(t *testing.T) {
+	c, _, n := startServerN(t, 30*time.Second)
+	got := make(chan *pb.PollTaskResponse, 1)
+	go func() { got <- poll(t, c, 20000) }()
+	time.Sleep(300 * time.Millisecond)
+	t0 := time.Now()
+	if _, err := c.StartWorkflow(context.Background(), &pb.StartWorkflowRequest{WorkflowType: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if !r.HasTask {
+			t.Fatal("poll returned without a task")
+		}
+		if el := time.Since(t0); el > 2*time.Second {
+			t.Fatalf("poll took %v to notice the new run", el)
+		}
+		if len(r.History) != 1 || r.History[0].Type != "WorkflowStarted" {
+			t.Fatalf("history = %v", r.History)
+		}
+		// Prove the wake-up came from a real NOTIFY (and not, say, from the
+		// notifier waking everyone after a failed reconnect: bug B-5).
+		if n.Received() == 0 {
+			t.Fatal("no notification was received; the poll was woken some other way")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("long poll was not woken by the new run")
+	}
+}
+
+func TestPollTimesOutEmpty(t *testing.T) {
+	c, _ := startServer(t, 100*time.Millisecond)
+	t0 := time.Now()
+	r := poll(t, c, 400)
+	if r.HasTask || time.Since(t0) < 400*time.Millisecond {
+		t.Fatalf("has_task=%v after %v", r.HasTask, time.Since(t0))
+	}
+}
+
+// If RecordEvent committed but the response was lost (e.g. the server
+// restarted), the worker's retry with the same token must succeed, not be
+// mistaken for a conflicting writer.
+func TestRecordEventRetryIsIdempotent(t *testing.T) {
+	c, d := startServer(t, 100*time.Millisecond)
+	ctx := context.Background()
+	start, _ := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x"})
+	task := poll(t, c, 5000)
+	for i := 0; i < 2; i++ {
+		if _, err := c.RecordEvent(ctx, &pb.RecordEventRequest{Token: task.Token, Event: stepEvent(2, 0)}); err != nil {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	var n int
+	_ = d.Pool.QueryRow(ctx, `SELECT count(*) FROM workflow_events WHERE run_id = $1`, start.RunId).Scan(&n)
+	if n != 2 {
+		t.Fatalf("%d events, want 2", n)
+	}
+}
+
+func TestStaleTokenGetsLeaseLost(t *testing.T) {
+	c, _ := startServer(t, 50*time.Millisecond)
+	ctx := context.Background()
+	if _, err := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.PollTask(ctx, &pb.PollTaskRequest{TaskQueue: "default", LeaseMs: 200, WaitMs: 5000})
+	if err != nil || !r.HasTask {
+		t.Fatalf("poll: %v %v", r, err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	r2 := poll(t, c, 5000) // takes over after the lease expires
+	if !r2.HasTask || r2.Token.LeaseToken <= r.Token.LeaseToken {
+		t.Fatalf("second poll: %+v", r2)
+	}
+	for name, call := range map[string]func() error{
+		"RecordEvent": func() error {
+			_, err := c.RecordEvent(ctx, &pb.RecordEventRequest{Token: r.Token, Event: stepEvent(2, 0)})
+			return err
+		},
+		"Heartbeat": func() error {
+			_, err := c.Heartbeat(ctx, &pb.HeartbeatRequest{Token: r.Token, LeaseMs: 1000})
+			return err
+		},
+		"CompleteTask": func() error {
+			_, err := c.CompleteTask(ctx, &pb.CompleteTaskRequest{Token: r.Token,
+				Outcome: &pb.CompleteTaskRequest_Suspend{Suspend: &pb.Suspend{Forever: true}}})
+			return err
+		},
+	} {
+		if err := call(); status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "lease lost" {
+			t.Errorf("%s with stale token: %v", name, err)
+		}
+	}
+}
+
+func TestWorkersCannotRecordTerminalOrSignalEvents(t *testing.T) {
+	c, _ := startServer(t, 50*time.Millisecond)
+	ctx := context.Background()
+	_, _ = c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x"})
+	task := poll(t, c, 5000)
+	for _, typ := range []string{"WorkflowCompleted", "SignalReceived", "WorkflowStarted"} {
+		_, err := c.RecordEvent(ctx, &pb.RecordEventRequest{Token: task.Token,
+			Event: &pb.Event{Seq: 2, Type: typ, CommandId: 0, PayloadJson: "{}"}})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("%s: want InvalidArgument, got %v", typ, err)
+		}
+	}
+}
+
+func TestClientErrorsMapToCodes(t *testing.T) {
+	c, _ := startServer(t, 50*time.Millisecond)
+	ctx := context.Background()
+	if _, err := c.GetRun(ctx, &pb.GetRunRequest{RunId: "nope"}); status.Code(err) != codes.NotFound {
+		t.Errorf("unknown run: %v", err)
+	}
+	_, _ = c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x", RunId: "dup"})
+	if _, err := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x", RunId: "dup"}); status.Code(err) != codes.AlreadyExists {
+		t.Errorf("duplicate id: %v", err)
+	}
+	if _, err := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x", InputJson: "{nope"}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("bad json: %v", err)
+	}
+}

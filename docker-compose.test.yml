@@ -23,7 +23,10 @@ services:
       retries: 30
 
   gotest:
-    image: golang:1.27-bookworm
+    build:
+      context: .
+      dockerfile: docker/gotest.Dockerfile
+    image: rewind-gotest
     working_dir: /src
     volumes:
       - .:/src

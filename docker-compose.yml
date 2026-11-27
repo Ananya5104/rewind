@@ -1,0 +1,50 @@
+# Local stack: Postgres, the Rewind server, and the example TypeScript worker.
+#
+#   docker compose up -d --build
+#   docker compose exec server rewind start greet '{"name":"Ada"}' --wait
+#
+# Host ports can be changed with environment variables (see README).
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rewind
+      POSTGRES_PASSWORD: rewind
+      POSTGRES_DB: rewind
+    ports:
+      - "${REWIND_PG_PORT:-15433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rewind -d rewind"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  server:
+    build:
+      context: .
+      dockerfile: docker/server.Dockerfile
+    environment:
+      DATABASE_URL: postgres://rewind:rewind@postgres:5432/rewind?sslmode=disable
+    ports:
+      - "${REWIND_GRPC_PORT:-7233}:7233"
+      - "${REWIND_HTTP_PORT:-7280}:7280"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: docker/worker.Dockerfile
+    environment:
+      REWIND_ADDRESS: server:7233
+    depends_on:
+      server:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  pgdata:

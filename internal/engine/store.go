@@ -193,8 +193,32 @@ func (s *Store) inTx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx
 }
 
 // Append durably records one event for the run whose task job holds.
+//
+// It is idempotent for retries by the same task: if event ev.Seq already
+// exists and was written with this task's lease token, the earlier attempt
+// committed (its response was lost, e.g. the server restarted) and Append
+// reports success. Lease tokens are unique per claim, so an event carrying our
+// token at this position can only be our own write.
 func (s *Store) Append(ctx context.Context, runID string, job queue.Job, ev *Event) error {
-	return s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return appendEvent(ctx, tx, runID, job, ev) })
+	err := s.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { return appendEvent(ctx, tx, runID, job, ev) })
+	if !errors.Is(err, ErrHistoryConflict) {
+		return err
+	}
+	wctx, cancel := writeCtx(ctx)
+	defer cancel()
+	var token *int64
+	var typ string
+	var created time.Time
+	if qerr := s.pool.QueryRow(wctx, `
+		SELECT lease_token, type, created_at FROM workflow_events WHERE run_id = $1 AND seq = $2`,
+		runID, ev.Seq).Scan(&token, &typ, &created); qerr != nil {
+		return err
+	}
+	if token != nil && *token == job.LeaseToken && typ == string(ev.Type) {
+		ev.LeaseToken, ev.CreatedAt = token, created
+		return nil
+	}
+	return err
 }
 
 // FinishRun appends the terminal event, sets the run's final status, and marks
@@ -285,6 +309,11 @@ func (s *Store) RequestCancel(ctx context.Context, runID, reason string) error {
 	})
 }
 
+// ConsumeSignal is consumeSignal for the gRPC server.
+func (s *Store) ConsumeSignal(ctx context.Context, runID string, job queue.Job, name string, ev *Event) (bool, error) {
+	return s.consumeSignal(ctx, runID, job, name, ev)
+}
+
 // consumeSignal delivers the oldest undelivered signal called name into the
 // run's history as event ev (a SignalReceived for the waiting command). The
 // append and the "consumed" mark happen in one fenced transaction, so a signal
@@ -319,6 +348,37 @@ func (s *Store) consumeSignal(ctx context.Context, runID string, job queue.Job, 
 	})
 	return found && err == nil, err
 }
+
+// Heartbeat is heartbeat for the gRPC server.
+func (s *Store) Heartbeat(ctx context.Context, runID string, job queue.Job, lease time.Duration) (bool, error) {
+	return s.heartbeat(ctx, runID, job, lease)
+}
+
+// ListRuns returns runs, newest first, optionally filtered.
+func (s *Store) ListRuns(ctx context.Context, status, workflowType string, limit int) ([]Run, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 50
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+runColumns+` FROM workflow_runs
+		WHERE ($1 = '' OR status = $1) AND ($2 = '' OR workflow_type = $2)
+		ORDER BY created_at DESC, id LIMIT $3`, status, workflowType, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// NeverWake is the wake time used for runs waiting only for a signal.
+func NeverWake() time.Time { return neverWake }
 
 // heartbeat extends the task lease and reports whether cancellation of the
 // run has been requested.

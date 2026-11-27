@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package rewind.v1;
+
+option go_package = "rewind/gen/rewindv1;rewindv1";
+
+// Rewind is the engine's API. The first group of methods is for clients
+// (start, signal, cancel, inspect). The second group is for workers: a worker
+// long-polls for a task, replays the run's history in its SDK, records new
+// events one at a time, and finally completes or fails the task.
+//
+// Every worker method carries a TaskToken. The server checks the token's
+// lease on every write (fencing): a worker whose lease was taken over gets
+// FAILED_PRECONDITION "lease lost" and must drop the task.
+//
+// JSON payloads are carried as strings. Event payload shapes are shared by all
+// SDKs (see docs/steps/step-3.md, "Event payloads").
+service Rewind {
+  rpc StartWorkflow(StartWorkflowRequest) returns (StartWorkflowResponse);
+  rpc SignalWorkflow(SignalWorkflowRequest) returns (SignalWorkflowResponse);
+  rpc CancelWorkflow(CancelWorkflowRequest) returns (CancelWorkflowResponse);
+  rpc GetRun(GetRunRequest) returns (GetRunResponse);
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  rpc GetHistory(GetHistoryRequest) returns (GetHistoryResponse);
+
+  rpc PollTask(PollTaskRequest) returns (PollTaskResponse);
+  rpc RecordEvent(RecordEventRequest) returns (RecordEventResponse);
+  rpc ConsumeSignal(ConsumeSignalRequest) returns (ConsumeSignalResponse);
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc CompleteTask(CompleteTaskRequest) returns (CompleteTaskResponse);
+  rpc FailTask(FailTaskRequest) returns (FailTaskResponse);
+}
+
+message Run {
+  string id = 1;
+  string workflow_type = 2;
+  string task_queue = 3;
+  string input_json = 4;
+  string status = 5;          // running | completed | failed | cancelled
+  string result_json = 6;     // empty unless completed
+  string error = 7;
+  bool cancel_requested = 8;
+  string cancel_reason = 9;
+  string created_at = 10;     // RFC 3339, database clock
+  string updated_at = 11;
+  string completed_at = 12;   // empty while running
+}
+
+message Event {
+  int32 seq = 1;              // 1, 2, 3, ... per run
+  string type = 2;            // StepCompleted, TimerStarted, ...
+  int32 command_id = 3;       // position of the workflow call; -1 for run-level events
+  string name = 4;
+  string payload_json = 5;
+  int64 lease_token = 6;      // set by the server; 0 = written by the API
+  string created_at = 7;
+}
+
+message TaskToken {
+  string run_id = 1;
+  int64 job_id = 2;
+  int64 lease_token = 3;
+}
+
+message StartWorkflowRequest {
+  string workflow_type = 1;
+  string task_queue = 2;      // default "default"
+  string input_json = 3;      // default "null"
+  string run_id = 4;          // optional; ALREADY_EXISTS if taken
+}
+message StartWorkflowResponse { string run_id = 1; }
+
+message SignalWorkflowRequest {
+  string run_id = 1;
+  string name = 2;
+  string payload_json = 3;
+}
+message SignalWorkflowResponse {}
+
+message CancelWorkflowRequest {
+  string run_id = 1;
+  string reason = 2;
+}
+message CancelWorkflowResponse {}
+
+message GetRunRequest { string run_id = 1; }
+message GetRunResponse { Run run = 1; }
+
+message ListRunsRequest {
+  string status = 1;          // optional filter
+  string workflow_type = 2;   // optional filter
+  int32 limit = 3;            // default 50
+}
+message ListRunsResponse { repeated Run runs = 1; }
+
+message GetHistoryRequest { string run_id = 1; }
+message GetHistoryResponse { repeated Event events = 1; }
+
+message PollTaskRequest {
+  string task_queue = 1;
+  string worker_identity = 2;
+  int32 lease_ms = 3;         // default 30000
+  int32 wait_ms = 4;          // long-poll timeout; default 20000
+}
+message PollTaskResponse {
+  bool has_task = 1;          // false when the long poll timed out
+  TaskToken token = 2;
+  Run run = 3;
+  repeated Event history = 4;
+  string db_now = 5;          // database clock at claim time (RFC 3339)
+  int32 attempt = 6;          // task attempt (crashes/failures in a row + 1)
+}
+
+message RecordEventRequest {
+  TaskToken token = 1;
+  Event event = 2;            // seq must be len(history)+1
+}
+message RecordEventResponse { string created_at = 1; }
+
+message ConsumeSignalRequest {
+  TaskToken token = 1;
+  string name = 2;
+  int32 seq = 3;              // seq the SignalReceived event will get
+  int32 command_id = 4;
+}
+message ConsumeSignalResponse {
+  bool found = 1;
+  Event event = 2;            // the SignalReceived event, when found
+}
+
+message HeartbeatRequest {
+  TaskToken token = 1;
+  int32 lease_ms = 2;
+}
+message HeartbeatResponse { bool cancel_requested = 1; }
+
+message CompleteTaskRequest {
+  TaskToken token = 1;
+  oneof outcome {
+    Suspend suspend = 2;
+    Finish finish = 3;
+  }
+}
+message Suspend {
+  string wake_at = 1;         // RFC 3339; ignored when forever is set
+  bool forever = 2;           // waiting only for a signal
+}
+message Finish {
+  string status = 1;          // completed | failed | cancelled
+  Event event = 2;            // the terminal event (payload ignored for cancelled)
+  string result_json = 3;
+  string error = 4;
+}
+message CompleteTaskResponse {}
+
+message FailTaskRequest {
+  TaskToken token = 1;
+  string error = 2;
+}
+message FailTaskResponse {}

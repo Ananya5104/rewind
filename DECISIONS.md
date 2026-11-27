@@ -250,6 +250,85 @@ cancellation is not recorded as a step failure. No compensation/cleanup hooks
 
 ---
 
+## Step 3 — Engine server and TypeScript SDK
+
+### D-3.1 The server owns the database; workers run replay in their SDK
+- **Chosen:** workers never touch Postgres. They long-poll `PollTask`, get the
+  run's full history, replay it locally, and send each new event with
+  `RecordEvent(token, event)`. The server applies the same fenced writes as
+  the Go engine (`engine.Store`).
+- **Alternatives:** (a) workers connect to Postgres directly (simpler, but
+  every worker needs DB credentials and connections, and every SDK has to
+  reimplement the SQL); (b) server-side execution (can't run user TypeScript
+  in a Go server).
+- **Trade-off:** one RPC per recorded event. Fine for workflows whose steps do
+  real work (an LLM call is seconds; an RPC is ~1 ms).
+
+### D-3.2 Full history is shipped on every task
+No sticky caches or incremental history. Each task replays from the start.
+O(n) per task for an n-event history; long-running loops should be split
+(Known limits). Keeps the protocol stateless and restart-safe.
+
+### D-3.3 gRPC with JSON payloads inside protobuf strings
+Typed envelopes (runs, events, tokens) in protobuf; user data and event
+payloads as JSON strings. User inputs/outputs are arbitrary JSON anyway, and
+the payload shapes are shared with the Go engine's history format, so the CLI
+and UI read runs from either SDK identically.
+
+### D-3.4 TypeScript loads the .proto at runtime (no TS codegen)
+`@grpc/proto-loader` reads `proto/rewind/v1/rewind.proto`. Wire types are a
+small hand-written `types.ts`. Avoids a protoc toolchain for the TS side.
+Trade-off: the TS types can drift from the proto; the e2e tests catch drift.
+Go code is generated in a container (`scripts/gen-proto.sh`) and committed.
+
+### D-3.5 Node 24 runs TypeScript directly (type stripping), no build step
+`tsc --noEmit` is used only for type checking. Constraint: "erasable" syntax
+only (no enums, no parameter properties) — the compiler option
+`erasableSyntaxOnly` enforces it.
+
+### D-3.6 Long-poll wake-ups: NOTIFY from a trigger, plus a fallback poll
+A trigger on `jobs` sends `pg_notify('rewind_tasks', queue)` whenever a job
+becomes runnable now. One listener connection per server fans out to waiting
+`PollTask` calls. Future-dated tasks (timers, backoff) are picked up by a
+500 ms fallback re-check. Notifications only reduce latency; losing one costs
+at most the fallback interval. On listener reconnect, all pollers are woken.
+- **Alternative:** poll only (simple, but either slow or wasteful).
+
+### D-3.7 Making restarts invisible to workers
+- SDK retries `UNAVAILABLE`/`INTERNAL`/`DEADLINE_EXCEEDED` with capped backoff
+  for up to one lease length; after that, fencing would reject the write anyway.
+- `RecordEvent` is **idempotent for the same task**: if the event at that seq
+  already exists with the caller's lease token, the earlier attempt committed
+  and its response was lost; report success instead of a conflict.
+- If the poller's client goes away right after a claim, the server gives the
+  task back immediately instead of waiting for the lease to expire.
+
+### D-3.8 What fails a TypeScript run vs. retries the task
+Mirrors Go: `StepError` (retries exhausted) and `WorkflowError` (deliberate)
+fail the run; any other exception from workflow code is treated as a bug and
+the task is retried with history untouched (same idea as Temporal's TS SDK,
+where only application failures fail a workflow).
+
+### D-3.9 Suspension in JS: a promise that never settles
+When the workflow must stop for this task (suspend, nondeterminism, cancel,
+lease lost), the SDK call returns a promise that never resolves, and the
+executor races the workflow against a "halted" promise. User `try/catch`
+can't swallow it (unlike throwing a special error). Step results are
+round-tripped through JSON so live and replayed values are identical.
+
+### D-3.10 Cancellation of a TS step that ignores its AbortSignal
+The TS worker halts as `cancelled` as soon as the heartbeat sees the request;
+the abandoned step promise keeps running in the background (JS can't kill it)
+and its result is discarded. The Go engine instead waits for such a step to
+return. Documented difference.
+
+### D-3.11 CLI in Go, shipped inside the server image
+`rewind start|list|show|signal|cancel|health`. `docker compose exec server rewind ...`
+needs nothing installed on the host. `rewind health` doubles as the
+container healthcheck (no curl in the image).
+
+---
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.
@@ -260,3 +339,4 @@ Real bugs found while building, in the order they were found.
 | B-2 | 1 | (tooling) DECISIONS.md truncated to 0 bytes while editing | A Python edit script on Windows used the cp1252 default encoding and failed on a non-ASCII character after opening the file for writing | Restored from git; all scripted edits now run with `PYTHONUTF8=1`. Not a product bug, logged for honesty |
 | B-3 | 2 | `TestFrozenWorkerStaleWriteIsRejected`: the resumed stale worker's write failed with `context canceled` instead of a fencing rejection | `Store.inTx` created a detached write context but the transaction callbacks closed over the caller's context. The heartbeat had already cancelled that context, so the write died locally before reaching the fencing check. Safe by accident, but it meant (a) the fencing path was not what protected us and (b) legitimate writes after a cancellation could fail the same way | `inTx` now passes its write context into the callback (`fn(ctx, tx)`), and the test asserts the rejection reason is `lease lost` |
 | B-4 | 2 | (tooling) SIGSTOP test timed out: worker never printed its hold marker | A scripted edit that added the hold point to the test worker silently did not apply (escaped `\n` in the search string did not match); the build used the old code | Applied the edit with an exact-match tool; the test caught it, which is what tests are for |
+| B-5 | 3 | The LISTEN/NOTIFY wake-up never worked: notifier logged `unrecognized configuration parameter "pool_max_conns"` every second; long polls still returned work, so nothing visibly failed | The notifier opened its dedicated connection with `pgx.Connect(url)`. The URL carried pool-only parameters (`pool_max_conns`), which plain `pgx.Connect` forwards to Postgres as run-time settings. Worse, `TestPollIsWokenByNotify` passed anyway: each failed reconnect calls `wakeAll()`, which woke the poller | Parse with `pgxpool.ParseConfig` and connect with its `ConnConfig`. The test now also asserts `Notifier.Received() > 0`, so it can only pass via a real notification |
