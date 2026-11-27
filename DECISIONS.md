@@ -390,6 +390,72 @@ transaction, so `completed_at = clock_timestamp()`.
 
 ---
 
+## Step 5 — Time-travel debugger
+
+### D-5.1 Time travel = fork a new run from a prefix of history
+- **Chosen:** "rewind to step N, edit, replay" creates a *new* run. Its history
+  is a copy of the source's events for commands `0..N-1`, plus (optionally) an
+  edited `StepCompleted` for command N. Then it is scheduled like any run.
+  Deterministic replay does the rest: copied results (including LLM calls)
+  are returned from history, the edited step returns the edited value, and
+  everything after N runs live.
+- **Alternatives:** (a) rewrite the original run's history (violates
+  append-only, destroys the evidence you are debugging); (b) a separate
+  "replay mode" in the SDK that intercepts calls (two execution paths to
+  keep consistent). Forking reuses the exact production path.
+- **Provenance is stored, not inferred:** each copied event keeps
+  `source_run_id`/`source_seq`; edited events have `edited = true`; the run
+  has `forked_from`/`forked_at_command`. "How many LLM calls were reused" is
+  then a query over recorded data.
+- Only *step* results can be edited (not timers or signals). Editing a signal
+  would be a reasonable extension but wasn't needed.
+
+### D-5.2 "Reusing saved LLM calls" means the history prefix
+The fork reuses every LLM call before the fork point because they are in its
+history. LLM calls after the fork point run live, even if their request
+happens to equal one in the source run. A content-addressed cache across runs
+would save more, but it changes semantics (identical request ⇒ assumed
+identical answer) and was not required.
+
+### D-5.3 The agent is a hand-written loop of durable steps
+Each LLM call (`llm-<turn>`) and each tool call (`tool-<turn>.<i>-<name>`) is a
+step. The SDK's tool runner can't be used because the runner owns the loop,
+and each turn must be its own durable step. The LLM step stores the whole
+assistant `content` (thinking blocks included — they must be sent back
+unchanged), `stop_reason`, model and usage. Step names are deterministic, so
+replay matches them.
+
+### D-5.4 Claude by default when a key is present, deterministic mock otherwise
+`LLM_PROVIDER=claude|mock`; default `claude` if `ANTHROPIC_API_KEY` is set,
+else `mock`. The compose stack, every test and the demo force `mock` (no key,
+no cost). The Claude backend uses `claude-opus-5-5`, the key from the
+environment via the SDK, and server-side refusal fallback
+(`fallbacks: "default"`). The mock is a small deterministic policy over the
+conversation (which tool results exist yet), so a fork that changes a tool
+result really changes what the "LLM" says next.
+
+### D-5.5 The demo bug is a real code bug in a tool, fixed by editing data
+`convert_currency` divides by the rate when `FX_BUG` is on (default). The
+debugger story: the final answer is wrong → the timeline shows the LLM asked
+correctly and the tool returned the wrong number → edit that step's output →
+replay confirms that with a correct tool the agent answers correctly, without
+paying for the earlier LLM calls again. (Then you'd fix the code, `FX_BUG=0`.)
+
+### D-5.6 Browser UI talks JSON over HTTP; served by the server
+Browsers can't speak gRPC without a proxy, so the server exposes a small
+JSON API on its HTTP port (list, get with history, start, fork) — the same
+engine calls as gRPC. The built UI is baked into the server image and served
+from `UI_DIR`. Hash routing, polling every 1 s while a run is running, no
+state library. View-model logic (grouping events into commands, aligning two
+runs, counting reuse) is pure and unit-tested (`ui/src/model.test.ts`).
+
+### D-5.7 Test JS dependencies live in a container volume
+npm workspace links created on Windows are junctions that Linux can't follow,
+so the e2e test container gets its own `node_modules` volume, reinstalled when
+`package-lock.json` changes. Host installs are untouched.
+
+---
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.

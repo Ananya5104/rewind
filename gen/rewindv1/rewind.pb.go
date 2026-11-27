@@ -34,7 +34,9 @@ type Run struct {
 	CancelReason    string                 `protobuf:"bytes,9,opt,name=cancel_reason,json=cancelReason,proto3" json:"cancel_reason,omitempty"`
 	CreatedAt       string                 `protobuf:"bytes,10,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"` // RFC 3339, database clock
 	UpdatedAt       string                 `protobuf:"bytes,11,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
-	CompletedAt     string                 `protobuf:"bytes,12,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"` // empty while running
+	CompletedAt     string                 `protobuf:"bytes,12,opt,name=completed_at,json=completedAt,proto3" json:"completed_at,omitempty"`                // empty while running
+	ForkedFrom      string                 `protobuf:"bytes,13,opt,name=forked_from,json=forkedFrom,proto3" json:"forked_from,omitempty"`                   // source run, if this run is a fork
+	ForkedAtCommand int32                  `protobuf:"varint,14,opt,name=forked_at_command,json=forkedAtCommand,proto3" json:"forked_at_command,omitempty"` // -1 if not a fork
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -153,6 +155,20 @@ func (x *Run) GetCompletedAt() string {
 	return ""
 }
 
+func (x *Run) GetForkedFrom() string {
+	if x != nil {
+		return x.ForkedFrom
+	}
+	return ""
+}
+
+func (x *Run) GetForkedAtCommand() int32 {
+	if x != nil {
+		return x.ForkedAtCommand
+	}
+	return 0
+}
+
 type Event struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Seq           int32                  `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`                              // 1, 2, 3, ... per run
@@ -162,6 +178,9 @@ type Event struct {
 	PayloadJson   string                 `protobuf:"bytes,5,opt,name=payload_json,json=payloadJson,proto3" json:"payload_json,omitempty"`
 	LeaseToken    int64                  `protobuf:"varint,6,opt,name=lease_token,json=leaseToken,proto3" json:"lease_token,omitempty"` // set by the server; 0 = written by the API
 	CreatedAt     string                 `protobuf:"bytes,7,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	SourceRunId   string                 `protobuf:"bytes,8,opt,name=source_run_id,json=sourceRunId,proto3" json:"source_run_id,omitempty"` // forks: run this event was copied from
+	SourceSeq     int32                  `protobuf:"varint,9,opt,name=source_seq,json=sourceSeq,proto3" json:"source_seq,omitempty"`        // forks: seq in that run (0 if not copied)
+	Edited        bool                   `protobuf:"varint,10,opt,name=edited,proto3" json:"edited,omitempty"`                              // forks: result supplied by a person
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -243,6 +262,27 @@ func (x *Event) GetCreatedAt() string {
 		return x.CreatedAt
 	}
 	return ""
+}
+
+func (x *Event) GetSourceRunId() string {
+	if x != nil {
+		return x.SourceRunId
+	}
+	return ""
+}
+
+func (x *Event) GetSourceSeq() int32 {
+	if x != nil {
+		return x.SourceSeq
+	}
+	return 0
+}
+
+func (x *Event) GetEdited() bool {
+	if x != nil {
+		return x.Edited
+	}
+	return false
 }
 
 type TaskToken struct {
@@ -881,6 +921,126 @@ func (x *GetHistoryResponse) GetEvents() []*Event {
 	return nil
 }
 
+type ForkRunRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SourceRunId   string                 `protobuf:"bytes,1,opt,name=source_run_id,json=sourceRunId,proto3" json:"source_run_id,omitempty"`
+	CommandId     int32                  `protobuf:"varint,2,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	Edit          bool                   `protobuf:"varint,3,opt,name=edit,proto3" json:"edit,omitempty"`
+	OutputJson    string                 `protobuf:"bytes,4,opt,name=output_json,json=outputJson,proto3" json:"output_json,omitempty"` // used when edit is true
+	RunId         string                 `protobuf:"bytes,5,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`                // optional id for the new run
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForkRunRequest) Reset() {
+	*x = ForkRunRequest{}
+	mi := &file_rewind_v1_rewind_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForkRunRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForkRunRequest) ProtoMessage() {}
+
+func (x *ForkRunRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_rewind_v1_rewind_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForkRunRequest.ProtoReflect.Descriptor instead.
+func (*ForkRunRequest) Descriptor() ([]byte, []int) {
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ForkRunRequest) GetSourceRunId() string {
+	if x != nil {
+		return x.SourceRunId
+	}
+	return ""
+}
+
+func (x *ForkRunRequest) GetCommandId() int32 {
+	if x != nil {
+		return x.CommandId
+	}
+	return 0
+}
+
+func (x *ForkRunRequest) GetEdit() bool {
+	if x != nil {
+		return x.Edit
+	}
+	return false
+}
+
+func (x *ForkRunRequest) GetOutputJson() string {
+	if x != nil {
+		return x.OutputJson
+	}
+	return ""
+}
+
+func (x *ForkRunRequest) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+type ForkRunResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForkRunResponse) Reset() {
+	*x = ForkRunResponse{}
+	mi := &file_rewind_v1_rewind_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForkRunResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForkRunResponse) ProtoMessage() {}
+
+func (x *ForkRunResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_rewind_v1_rewind_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForkRunResponse.ProtoReflect.Descriptor instead.
+func (*ForkRunResponse) Descriptor() ([]byte, []int) {
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ForkRunResponse) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
 type PollTaskRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	TaskQueue      string                 `protobuf:"bytes,1,opt,name=task_queue,json=taskQueue,proto3" json:"task_queue,omitempty"`
@@ -893,7 +1053,7 @@ type PollTaskRequest struct {
 
 func (x *PollTaskRequest) Reset() {
 	*x = PollTaskRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[15]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -905,7 +1065,7 @@ func (x *PollTaskRequest) String() string {
 func (*PollTaskRequest) ProtoMessage() {}
 
 func (x *PollTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[15]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -918,7 +1078,7 @@ func (x *PollTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollTaskRequest.ProtoReflect.Descriptor instead.
 func (*PollTaskRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{15}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *PollTaskRequest) GetTaskQueue() string {
@@ -963,7 +1123,7 @@ type PollTaskResponse struct {
 
 func (x *PollTaskResponse) Reset() {
 	*x = PollTaskResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[16]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -975,7 +1135,7 @@ func (x *PollTaskResponse) String() string {
 func (*PollTaskResponse) ProtoMessage() {}
 
 func (x *PollTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[16]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -988,7 +1148,7 @@ func (x *PollTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PollTaskResponse.ProtoReflect.Descriptor instead.
 func (*PollTaskResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{16}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *PollTaskResponse) GetHasTask() bool {
@@ -1043,7 +1203,7 @@ type RecordEventRequest struct {
 
 func (x *RecordEventRequest) Reset() {
 	*x = RecordEventRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[17]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1055,7 +1215,7 @@ func (x *RecordEventRequest) String() string {
 func (*RecordEventRequest) ProtoMessage() {}
 
 func (x *RecordEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[17]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1068,7 +1228,7 @@ func (x *RecordEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordEventRequest.ProtoReflect.Descriptor instead.
 func (*RecordEventRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{17}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RecordEventRequest) GetToken() *TaskToken {
@@ -1094,7 +1254,7 @@ type RecordEventResponse struct {
 
 func (x *RecordEventResponse) Reset() {
 	*x = RecordEventResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[18]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1106,7 +1266,7 @@ func (x *RecordEventResponse) String() string {
 func (*RecordEventResponse) ProtoMessage() {}
 
 func (x *RecordEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[18]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1119,7 +1279,7 @@ func (x *RecordEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecordEventResponse.ProtoReflect.Descriptor instead.
 func (*RecordEventResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{18}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RecordEventResponse) GetCreatedAt() string {
@@ -1141,7 +1301,7 @@ type ConsumeSignalRequest struct {
 
 func (x *ConsumeSignalRequest) Reset() {
 	*x = ConsumeSignalRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[19]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1153,7 +1313,7 @@ func (x *ConsumeSignalRequest) String() string {
 func (*ConsumeSignalRequest) ProtoMessage() {}
 
 func (x *ConsumeSignalRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[19]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1166,7 +1326,7 @@ func (x *ConsumeSignalRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsumeSignalRequest.ProtoReflect.Descriptor instead.
 func (*ConsumeSignalRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{19}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *ConsumeSignalRequest) GetToken() *TaskToken {
@@ -1207,7 +1367,7 @@ type ConsumeSignalResponse struct {
 
 func (x *ConsumeSignalResponse) Reset() {
 	*x = ConsumeSignalResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[20]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1219,7 +1379,7 @@ func (x *ConsumeSignalResponse) String() string {
 func (*ConsumeSignalResponse) ProtoMessage() {}
 
 func (x *ConsumeSignalResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[20]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1232,7 +1392,7 @@ func (x *ConsumeSignalResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsumeSignalResponse.ProtoReflect.Descriptor instead.
 func (*ConsumeSignalResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{20}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ConsumeSignalResponse) GetFound() bool {
@@ -1259,7 +1419,7 @@ type HeartbeatRequest struct {
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[21]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1271,7 +1431,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[21]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1284,7 +1444,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{21}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *HeartbeatRequest) GetToken() *TaskToken {
@@ -1310,7 +1470,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[22]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1322,7 +1482,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[22]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1335,7 +1495,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{22}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *HeartbeatResponse) GetCancelRequested() bool {
@@ -1359,7 +1519,7 @@ type CompleteTaskRequest struct {
 
 func (x *CompleteTaskRequest) Reset() {
 	*x = CompleteTaskRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[23]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1371,7 +1531,7 @@ func (x *CompleteTaskRequest) String() string {
 func (*CompleteTaskRequest) ProtoMessage() {}
 
 func (x *CompleteTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[23]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1384,7 +1544,7 @@ func (x *CompleteTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteTaskRequest.ProtoReflect.Descriptor instead.
 func (*CompleteTaskRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{23}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *CompleteTaskRequest) GetToken() *TaskToken {
@@ -1445,7 +1605,7 @@ type Suspend struct {
 
 func (x *Suspend) Reset() {
 	*x = Suspend{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[24]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1457,7 +1617,7 @@ func (x *Suspend) String() string {
 func (*Suspend) ProtoMessage() {}
 
 func (x *Suspend) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[24]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1470,7 +1630,7 @@ func (x *Suspend) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Suspend.ProtoReflect.Descriptor instead.
 func (*Suspend) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{24}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Suspend) GetWakeAt() string {
@@ -1499,7 +1659,7 @@ type Finish struct {
 
 func (x *Finish) Reset() {
 	*x = Finish{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[25]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1511,7 +1671,7 @@ func (x *Finish) String() string {
 func (*Finish) ProtoMessage() {}
 
 func (x *Finish) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[25]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1524,7 +1684,7 @@ func (x *Finish) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Finish.ProtoReflect.Descriptor instead.
 func (*Finish) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{25}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Finish) GetStatus() string {
@@ -1563,7 +1723,7 @@ type CompleteTaskResponse struct {
 
 func (x *CompleteTaskResponse) Reset() {
 	*x = CompleteTaskResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[26]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1575,7 +1735,7 @@ func (x *CompleteTaskResponse) String() string {
 func (*CompleteTaskResponse) ProtoMessage() {}
 
 func (x *CompleteTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[26]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1588,7 +1748,7 @@ func (x *CompleteTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteTaskResponse.ProtoReflect.Descriptor instead.
 func (*CompleteTaskResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{26}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{28}
 }
 
 type FailTaskRequest struct {
@@ -1601,7 +1761,7 @@ type FailTaskRequest struct {
 
 func (x *FailTaskRequest) Reset() {
 	*x = FailTaskRequest{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[27]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1613,7 +1773,7 @@ func (x *FailTaskRequest) String() string {
 func (*FailTaskRequest) ProtoMessage() {}
 
 func (x *FailTaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[27]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1626,7 +1786,7 @@ func (x *FailTaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FailTaskRequest.ProtoReflect.Descriptor instead.
 func (*FailTaskRequest) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{27}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *FailTaskRequest) GetToken() *TaskToken {
@@ -1651,7 +1811,7 @@ type FailTaskResponse struct {
 
 func (x *FailTaskResponse) Reset() {
 	*x = FailTaskResponse{}
-	mi := &file_rewind_v1_rewind_proto_msgTypes[28]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1663,7 +1823,7 @@ func (x *FailTaskResponse) String() string {
 func (*FailTaskResponse) ProtoMessage() {}
 
 func (x *FailTaskResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_rewind_v1_rewind_proto_msgTypes[28]
+	mi := &file_rewind_v1_rewind_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1676,14 +1836,14 @@ func (x *FailTaskResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FailTaskResponse.ProtoReflect.Descriptor instead.
 func (*FailTaskResponse) Descriptor() ([]byte, []int) {
-	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{28}
+	return file_rewind_v1_rewind_proto_rawDescGZIP(), []int{30}
 }
 
 var File_rewind_v1_rewind_proto protoreflect.FileDescriptor
 
 const file_rewind_v1_rewind_proto_rawDesc = "" +
 	"\n" +
-	"\x16rewind/v1/rewind.proto\x12\trewind.v1\"\xf8\x02\n" +
+	"\x16rewind/v1/rewind.proto\x12\trewind.v1\"\xc5\x03\n" +
 	"\x03Run\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
 	"\rworkflow_type\x18\x02 \x01(\tR\fworkflowType\x12\x1d\n" +
@@ -1702,7 +1862,10 @@ const file_rewind_v1_rewind_proto_rawDesc = "" +
 	" \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
 	"updated_at\x18\v \x01(\tR\tupdatedAt\x12!\n" +
-	"\fcompleted_at\x18\f \x01(\tR\vcompletedAt\"\xc3\x01\n" +
+	"\fcompleted_at\x18\f \x01(\tR\vcompletedAt\x12\x1f\n" +
+	"\vforked_from\x18\r \x01(\tR\n" +
+	"forkedFrom\x12*\n" +
+	"\x11forked_at_command\x18\x0e \x01(\x05R\x0fforkedAtCommand\"\x9e\x02\n" +
 	"\x05Event\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x05R\x03seq\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12\x1d\n" +
@@ -1713,7 +1876,12 @@ const file_rewind_v1_rewind_proto_rawDesc = "" +
 	"\vlease_token\x18\x06 \x01(\x03R\n" +
 	"leaseToken\x12\x1d\n" +
 	"\n" +
-	"created_at\x18\a \x01(\tR\tcreatedAt\"Z\n" +
+	"created_at\x18\a \x01(\tR\tcreatedAt\x12\"\n" +
+	"\rsource_run_id\x18\b \x01(\tR\vsourceRunId\x12\x1d\n" +
+	"\n" +
+	"source_seq\x18\t \x01(\x05R\tsourceSeq\x12\x16\n" +
+	"\x06edited\x18\n" +
+	" \x01(\bR\x06edited\"Z\n" +
 	"\tTaskToken\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x15\n" +
 	"\x06job_id\x18\x02 \x01(\x03R\x05jobId\x12\x1f\n" +
@@ -1750,7 +1918,17 @@ const file_rewind_v1_rewind_proto_rawDesc = "" +
 	"\x11GetHistoryRequest\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\">\n" +
 	"\x12GetHistoryResponse\x12(\n" +
-	"\x06events\x18\x01 \x03(\v2\x10.rewind.v1.EventR\x06events\"\x8d\x01\n" +
+	"\x06events\x18\x01 \x03(\v2\x10.rewind.v1.EventR\x06events\"\x9f\x01\n" +
+	"\x0eForkRunRequest\x12\"\n" +
+	"\rsource_run_id\x18\x01 \x01(\tR\vsourceRunId\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x02 \x01(\x05R\tcommandId\x12\x12\n" +
+	"\x04edit\x18\x03 \x01(\bR\x04edit\x12\x1f\n" +
+	"\voutput_json\x18\x04 \x01(\tR\n" +
+	"outputJson\x12\x15\n" +
+	"\x06run_id\x18\x05 \x01(\tR\x05runId\"(\n" +
+	"\x0fForkRunResponse\x12\x15\n" +
+	"\x06run_id\x18\x01 \x01(\tR\x05runId\"\x8d\x01\n" +
 	"\x0fPollTaskRequest\x12\x1d\n" +
 	"\n" +
 	"task_queue\x18\x01 \x01(\tR\ttaskQueue\x12'\n" +
@@ -1802,7 +1980,7 @@ const file_rewind_v1_rewind_proto_rawDesc = "" +
 	"\x0fFailTaskRequest\x12*\n" +
 	"\x05token\x18\x01 \x01(\v2\x14.rewind.v1.TaskTokenR\x05token\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\"\x12\n" +
-	"\x10FailTaskResponse2\x9e\a\n" +
+	"\x10FailTaskResponse2\xe0\a\n" +
 	"\x06Rewind\x12R\n" +
 	"\rStartWorkflow\x12\x1f.rewind.v1.StartWorkflowRequest\x1a .rewind.v1.StartWorkflowResponse\x12U\n" +
 	"\x0eSignalWorkflow\x12 .rewind.v1.SignalWorkflowRequest\x1a!.rewind.v1.SignalWorkflowResponse\x12U\n" +
@@ -1810,7 +1988,8 @@ const file_rewind_v1_rewind_proto_rawDesc = "" +
 	"\x06GetRun\x12\x18.rewind.v1.GetRunRequest\x1a\x19.rewind.v1.GetRunResponse\x12C\n" +
 	"\bListRuns\x12\x1a.rewind.v1.ListRunsRequest\x1a\x1b.rewind.v1.ListRunsResponse\x12I\n" +
 	"\n" +
-	"GetHistory\x12\x1c.rewind.v1.GetHistoryRequest\x1a\x1d.rewind.v1.GetHistoryResponse\x12C\n" +
+	"GetHistory\x12\x1c.rewind.v1.GetHistoryRequest\x1a\x1d.rewind.v1.GetHistoryResponse\x12@\n" +
+	"\aForkRun\x12\x19.rewind.v1.ForkRunRequest\x1a\x1a.rewind.v1.ForkRunResponse\x12C\n" +
 	"\bPollTask\x12\x1a.rewind.v1.PollTaskRequest\x1a\x1b.rewind.v1.PollTaskResponse\x12L\n" +
 	"\vRecordEvent\x12\x1d.rewind.v1.RecordEventRequest\x1a\x1e.rewind.v1.RecordEventResponse\x12R\n" +
 	"\rConsumeSignal\x12\x1f.rewind.v1.ConsumeSignalRequest\x1a .rewind.v1.ConsumeSignalResponse\x12F\n" +
@@ -1830,7 +2009,7 @@ func file_rewind_v1_rewind_proto_rawDescGZIP() []byte {
 	return file_rewind_v1_rewind_proto_rawDescData
 }
 
-var file_rewind_v1_rewind_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_rewind_v1_rewind_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_rewind_v1_rewind_proto_goTypes = []any{
 	(*Run)(nil),                    // 0: rewind.v1.Run
 	(*Event)(nil),                  // 1: rewind.v1.Event
@@ -1847,20 +2026,22 @@ var file_rewind_v1_rewind_proto_goTypes = []any{
 	(*ListRunsResponse)(nil),       // 12: rewind.v1.ListRunsResponse
 	(*GetHistoryRequest)(nil),      // 13: rewind.v1.GetHistoryRequest
 	(*GetHistoryResponse)(nil),     // 14: rewind.v1.GetHistoryResponse
-	(*PollTaskRequest)(nil),        // 15: rewind.v1.PollTaskRequest
-	(*PollTaskResponse)(nil),       // 16: rewind.v1.PollTaskResponse
-	(*RecordEventRequest)(nil),     // 17: rewind.v1.RecordEventRequest
-	(*RecordEventResponse)(nil),    // 18: rewind.v1.RecordEventResponse
-	(*ConsumeSignalRequest)(nil),   // 19: rewind.v1.ConsumeSignalRequest
-	(*ConsumeSignalResponse)(nil),  // 20: rewind.v1.ConsumeSignalResponse
-	(*HeartbeatRequest)(nil),       // 21: rewind.v1.HeartbeatRequest
-	(*HeartbeatResponse)(nil),      // 22: rewind.v1.HeartbeatResponse
-	(*CompleteTaskRequest)(nil),    // 23: rewind.v1.CompleteTaskRequest
-	(*Suspend)(nil),                // 24: rewind.v1.Suspend
-	(*Finish)(nil),                 // 25: rewind.v1.Finish
-	(*CompleteTaskResponse)(nil),   // 26: rewind.v1.CompleteTaskResponse
-	(*FailTaskRequest)(nil),        // 27: rewind.v1.FailTaskRequest
-	(*FailTaskResponse)(nil),       // 28: rewind.v1.FailTaskResponse
+	(*ForkRunRequest)(nil),         // 15: rewind.v1.ForkRunRequest
+	(*ForkRunResponse)(nil),        // 16: rewind.v1.ForkRunResponse
+	(*PollTaskRequest)(nil),        // 17: rewind.v1.PollTaskRequest
+	(*PollTaskResponse)(nil),       // 18: rewind.v1.PollTaskResponse
+	(*RecordEventRequest)(nil),     // 19: rewind.v1.RecordEventRequest
+	(*RecordEventResponse)(nil),    // 20: rewind.v1.RecordEventResponse
+	(*ConsumeSignalRequest)(nil),   // 21: rewind.v1.ConsumeSignalRequest
+	(*ConsumeSignalResponse)(nil),  // 22: rewind.v1.ConsumeSignalResponse
+	(*HeartbeatRequest)(nil),       // 23: rewind.v1.HeartbeatRequest
+	(*HeartbeatResponse)(nil),      // 24: rewind.v1.HeartbeatResponse
+	(*CompleteTaskRequest)(nil),    // 25: rewind.v1.CompleteTaskRequest
+	(*Suspend)(nil),                // 26: rewind.v1.Suspend
+	(*Finish)(nil),                 // 27: rewind.v1.Finish
+	(*CompleteTaskResponse)(nil),   // 28: rewind.v1.CompleteTaskResponse
+	(*FailTaskRequest)(nil),        // 29: rewind.v1.FailTaskRequest
+	(*FailTaskResponse)(nil),       // 30: rewind.v1.FailTaskResponse
 }
 var file_rewind_v1_rewind_proto_depIdxs = []int32{
 	0,  // 0: rewind.v1.GetRunResponse.run:type_name -> rewind.v1.Run
@@ -1875,8 +2056,8 @@ var file_rewind_v1_rewind_proto_depIdxs = []int32{
 	1,  // 9: rewind.v1.ConsumeSignalResponse.event:type_name -> rewind.v1.Event
 	2,  // 10: rewind.v1.HeartbeatRequest.token:type_name -> rewind.v1.TaskToken
 	2,  // 11: rewind.v1.CompleteTaskRequest.token:type_name -> rewind.v1.TaskToken
-	24, // 12: rewind.v1.CompleteTaskRequest.suspend:type_name -> rewind.v1.Suspend
-	25, // 13: rewind.v1.CompleteTaskRequest.finish:type_name -> rewind.v1.Finish
+	26, // 12: rewind.v1.CompleteTaskRequest.suspend:type_name -> rewind.v1.Suspend
+	27, // 13: rewind.v1.CompleteTaskRequest.finish:type_name -> rewind.v1.Finish
 	1,  // 14: rewind.v1.Finish.event:type_name -> rewind.v1.Event
 	2,  // 15: rewind.v1.FailTaskRequest.token:type_name -> rewind.v1.TaskToken
 	3,  // 16: rewind.v1.Rewind.StartWorkflow:input_type -> rewind.v1.StartWorkflowRequest
@@ -1885,26 +2066,28 @@ var file_rewind_v1_rewind_proto_depIdxs = []int32{
 	9,  // 19: rewind.v1.Rewind.GetRun:input_type -> rewind.v1.GetRunRequest
 	11, // 20: rewind.v1.Rewind.ListRuns:input_type -> rewind.v1.ListRunsRequest
 	13, // 21: rewind.v1.Rewind.GetHistory:input_type -> rewind.v1.GetHistoryRequest
-	15, // 22: rewind.v1.Rewind.PollTask:input_type -> rewind.v1.PollTaskRequest
-	17, // 23: rewind.v1.Rewind.RecordEvent:input_type -> rewind.v1.RecordEventRequest
-	19, // 24: rewind.v1.Rewind.ConsumeSignal:input_type -> rewind.v1.ConsumeSignalRequest
-	21, // 25: rewind.v1.Rewind.Heartbeat:input_type -> rewind.v1.HeartbeatRequest
-	23, // 26: rewind.v1.Rewind.CompleteTask:input_type -> rewind.v1.CompleteTaskRequest
-	27, // 27: rewind.v1.Rewind.FailTask:input_type -> rewind.v1.FailTaskRequest
-	4,  // 28: rewind.v1.Rewind.StartWorkflow:output_type -> rewind.v1.StartWorkflowResponse
-	6,  // 29: rewind.v1.Rewind.SignalWorkflow:output_type -> rewind.v1.SignalWorkflowResponse
-	8,  // 30: rewind.v1.Rewind.CancelWorkflow:output_type -> rewind.v1.CancelWorkflowResponse
-	10, // 31: rewind.v1.Rewind.GetRun:output_type -> rewind.v1.GetRunResponse
-	12, // 32: rewind.v1.Rewind.ListRuns:output_type -> rewind.v1.ListRunsResponse
-	14, // 33: rewind.v1.Rewind.GetHistory:output_type -> rewind.v1.GetHistoryResponse
-	16, // 34: rewind.v1.Rewind.PollTask:output_type -> rewind.v1.PollTaskResponse
-	18, // 35: rewind.v1.Rewind.RecordEvent:output_type -> rewind.v1.RecordEventResponse
-	20, // 36: rewind.v1.Rewind.ConsumeSignal:output_type -> rewind.v1.ConsumeSignalResponse
-	22, // 37: rewind.v1.Rewind.Heartbeat:output_type -> rewind.v1.HeartbeatResponse
-	26, // 38: rewind.v1.Rewind.CompleteTask:output_type -> rewind.v1.CompleteTaskResponse
-	28, // 39: rewind.v1.Rewind.FailTask:output_type -> rewind.v1.FailTaskResponse
-	28, // [28:40] is the sub-list for method output_type
-	16, // [16:28] is the sub-list for method input_type
+	15, // 22: rewind.v1.Rewind.ForkRun:input_type -> rewind.v1.ForkRunRequest
+	17, // 23: rewind.v1.Rewind.PollTask:input_type -> rewind.v1.PollTaskRequest
+	19, // 24: rewind.v1.Rewind.RecordEvent:input_type -> rewind.v1.RecordEventRequest
+	21, // 25: rewind.v1.Rewind.ConsumeSignal:input_type -> rewind.v1.ConsumeSignalRequest
+	23, // 26: rewind.v1.Rewind.Heartbeat:input_type -> rewind.v1.HeartbeatRequest
+	25, // 27: rewind.v1.Rewind.CompleteTask:input_type -> rewind.v1.CompleteTaskRequest
+	29, // 28: rewind.v1.Rewind.FailTask:input_type -> rewind.v1.FailTaskRequest
+	4,  // 29: rewind.v1.Rewind.StartWorkflow:output_type -> rewind.v1.StartWorkflowResponse
+	6,  // 30: rewind.v1.Rewind.SignalWorkflow:output_type -> rewind.v1.SignalWorkflowResponse
+	8,  // 31: rewind.v1.Rewind.CancelWorkflow:output_type -> rewind.v1.CancelWorkflowResponse
+	10, // 32: rewind.v1.Rewind.GetRun:output_type -> rewind.v1.GetRunResponse
+	12, // 33: rewind.v1.Rewind.ListRuns:output_type -> rewind.v1.ListRunsResponse
+	14, // 34: rewind.v1.Rewind.GetHistory:output_type -> rewind.v1.GetHistoryResponse
+	16, // 35: rewind.v1.Rewind.ForkRun:output_type -> rewind.v1.ForkRunResponse
+	18, // 36: rewind.v1.Rewind.PollTask:output_type -> rewind.v1.PollTaskResponse
+	20, // 37: rewind.v1.Rewind.RecordEvent:output_type -> rewind.v1.RecordEventResponse
+	22, // 38: rewind.v1.Rewind.ConsumeSignal:output_type -> rewind.v1.ConsumeSignalResponse
+	24, // 39: rewind.v1.Rewind.Heartbeat:output_type -> rewind.v1.HeartbeatResponse
+	28, // 40: rewind.v1.Rewind.CompleteTask:output_type -> rewind.v1.CompleteTaskResponse
+	30, // 41: rewind.v1.Rewind.FailTask:output_type -> rewind.v1.FailTaskResponse
+	29, // [29:42] is the sub-list for method output_type
+	16, // [16:29] is the sub-list for method input_type
 	16, // [16:16] is the sub-list for extension type_name
 	16, // [16:16] is the sub-list for extension extendee
 	0,  // [0:16] is the sub-list for field type_name
@@ -1915,7 +2098,7 @@ func file_rewind_v1_rewind_proto_init() {
 	if File_rewind_v1_rewind_proto != nil {
 		return
 	}
-	file_rewind_v1_rewind_proto_msgTypes[23].OneofWrappers = []any{
+	file_rewind_v1_rewind_proto_msgTypes[25].OneofWrappers = []any{
 		(*CompleteTaskRequest_Suspend)(nil),
 		(*CompleteTaskRequest_Finish)(nil),
 	}
@@ -1925,7 +2108,7 @@ func file_rewind_v1_rewind_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rewind_v1_rewind_proto_rawDesc), len(file_rewind_v1_rewind_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   29,
+			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

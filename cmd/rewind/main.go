@@ -31,6 +31,7 @@ const usage = `usage:
   rewind show <run-id>
   rewind signal <run-id> <name> [payload-json]
   rewind cancel <run-id> [reason]
+  rewind fork <run-id> --at <command> [--output json]
   rewind health
 flags common to all commands: --addr host:port (default $REWIND_ADDRESS or localhost:7233)`
 
@@ -74,6 +75,8 @@ func run(args []string) error {
 	statusF := fs.String("status", "", "filter by status")
 	typeF := fs.String("type", "", "filter by workflow type")
 	limit := fs.Int("limit", 20, "max runs")
+	at := fs.Int("at", -1, "fork: command position to rewind to")
+	output := fs.String("output", "", "fork: edited result for that step (JSON); omit to re-run it")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
@@ -98,6 +101,19 @@ func run(args []string) error {
 			input = pos[1]
 		}
 		resp, err := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: pos[0], InputJson: input, TaskQueue: *queue, RunId: *id})
+		if err != nil {
+			return err
+		}
+		fmt.Println(resp.RunId)
+		if *wait {
+			return waitRun(c, resp.RunId)
+		}
+	case "fork":
+		if len(pos) != 1 || *at < 0 {
+			return errors.New(usage)
+		}
+		resp, err := c.ForkRun(ctx, &pb.ForkRunRequest{SourceRunId: pos[0], CommandId: int32(*at),
+			Edit: *output != "", OutputJson: *output})
 		if err != nil {
 			return err
 		}
@@ -166,13 +182,22 @@ func show(ctx context.Context, c pb.RewindClient, id string) error {
 	}
 	fmt.Println()
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "SEQ\tTIME\tEVENT\tCMD\tNAME\tTOKEN\tPAYLOAD")
+	if run.ForkedFrom != "" {
+		fmt.Printf("fork of %s at command %d\n\n", run.ForkedFrom, run.ForkedAtCommand)
+	}
+	fmt.Fprintln(tw, "SEQ\tTIME\tEVENT\tCMD\tNAME\tTOKEN\tORIGIN\tPAYLOAD")
 	for _, e := range h.Events {
 		cmd := "-"
 		if e.CommandId >= 0 {
 			cmd = fmt.Sprint(e.CommandId)
 		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\n", e.Seq, short(e.CreatedAt), e.Type, cmd, e.Name, e.LeaseToken, trunc(e.PayloadJson, 70))
+		origin := "-"
+		if e.Edited {
+			origin = "edited"
+		} else if e.SourceRunId != "" {
+			origin = fmt.Sprintf("copied #%d", e.SourceSeq)
+		}
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", e.Seq, short(e.CreatedAt), e.Type, cmd, e.Name, e.LeaseToken, origin, trunc(e.PayloadJson, 70))
 	}
 	return tw.Flush()
 }

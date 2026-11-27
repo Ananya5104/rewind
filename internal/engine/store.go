@@ -28,6 +28,8 @@ type Run struct {
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
+	ForkedFrom      string          `json:"forked_from,omitempty"`
+	ForkedAtCommand *int            `json:"forked_at_command,omitempty"`
 }
 
 // Run statuses.
@@ -99,12 +101,14 @@ func (s *Store) CreateRun(ctx context.Context, id, workflowType, taskQueue strin
 func taskKey(runID string) string { return "run:" + runID }
 
 const runColumns = `id, workflow_type, task_queue, input, status, result, coalesce(error, ''),
-	cancel_requested, coalesce(cancel_reason, ''), created_at, updated_at, completed_at`
+	cancel_requested, coalesce(cancel_reason, ''), created_at, updated_at, completed_at,
+	coalesce(forked_from, ''), forked_at_command`
 
 func scanRun(row pgx.Row) (Run, error) {
 	var r Run
 	err := row.Scan(&r.ID, &r.WorkflowType, &r.TaskQueue, &r.Input, &r.Status, &r.Result, &r.Error,
-		&r.CancelRequested, &r.CancelReason, &r.CreatedAt, &r.UpdatedAt, &r.CompletedAt)
+		&r.CancelRequested, &r.CancelReason, &r.CreatedAt, &r.UpdatedAt, &r.CompletedAt,
+		&r.ForkedFrom, &r.ForkedAtCommand)
 	return r, err
 }
 
@@ -120,7 +124,8 @@ func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 // History returns a run's events in order.
 func (s *Store) History(ctx context.Context, runID string) ([]Event, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT seq, type, command_id, coalesce(name, ''), payload, lease_token, created_at
+		SELECT seq, type, command_id, coalesce(name, ''), payload, lease_token, created_at,
+		       source_run_id, source_seq, edited
 		FROM workflow_events WHERE run_id = $1 ORDER BY seq`, runID)
 	if err != nil {
 		return nil, err
@@ -129,7 +134,8 @@ func (s *Store) History(ctx context.Context, runID string) ([]Event, error) {
 	var out []Event
 	for rows.Next() {
 		var e Event
-		if err := rows.Scan(&e.Seq, &e.Type, &e.CommandID, &e.Name, &e.Payload, &e.LeaseToken, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.Seq, &e.Type, &e.CommandID, &e.Name, &e.Payload, &e.LeaseToken, &e.CreatedAt,
+			&e.SourceRunID, &e.SourceSeq, &e.Edited); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

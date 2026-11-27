@@ -22,6 +22,11 @@ service Rewind {
   rpc GetRun(GetRunRequest) returns (GetRunResponse);
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
   rpc GetHistory(GetHistoryRequest) returns (GetHistoryResponse);
+  // ForkRun starts a new run from a prefix of another run's history: every
+  // event of the commands before command_id is copied (and so reused, not
+  // re-executed); if edit is set, output_json becomes the result of step
+  // command_id; the rest runs live.
+  rpc ForkRun(ForkRunRequest) returns (ForkRunResponse);
 
   rpc PollTask(PollTaskRequest) returns (PollTaskResponse);
   rpc RecordEvent(RecordEventRequest) returns (RecordEventResponse);
@@ -44,6 +49,8 @@ message Run {
   string created_at = 10;     // RFC 3339, database clock
   string updated_at = 11;
   string completed_at = 12;   // empty while running
+  string forked_from = 13;    // source run, if this run is a fork
+  int32 forked_at_command = 14; // -1 if not a fork
 }
 
 message Event {
@@ -54,6 +61,9 @@ message Event {
   string payload_json = 5;
   int64 lease_token = 6;      // set by the server; 0 = written by the API
   string created_at = 7;
+  string source_run_id = 8;   // forks: run this event was copied from
+  int32 source_seq = 9;       // forks: seq in that run (0 if not copied)
+  bool edited = 10;           // forks: result supplied by a person
 }
 
 message TaskToken {
@@ -95,6 +105,15 @@ message ListRunsResponse { repeated Run runs = 1; }
 
 message GetHistoryRequest { string run_id = 1; }
 message GetHistoryResponse { repeated Event events = 1; }
+
+message ForkRunRequest {
+  string source_run_id = 1;
+  int32 command_id = 2;
+  bool edit = 3;
+  string output_json = 4;     // used when edit is true
+  string run_id = 5;          // optional id for the new run
+}
+message ForkRunResponse { string run_id = 1; }
 
 message PollTaskRequest {
   string task_queue = 1;

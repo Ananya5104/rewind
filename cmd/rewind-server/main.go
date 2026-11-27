@@ -5,7 +5,8 @@
 //
 //	DATABASE_URL  Postgres connection string (required)
 //	GRPC_ADDR     default ":7233"
-//	HTTP_ADDR     default ":7280"
+//	HTTP_ADDR     default ":7280" (health check, JSON API for the UI, the UI itself)
+//	UI_DIR        directory with the built debugger UI (optional)
 package main
 
 import (
@@ -81,6 +82,7 @@ func run(log *slog.Logger) error {
 	}
 
 	mux := http.NewServeMux()
+	mux.Handle("/", server.HTTPAPI(eng, os.Getenv("UI_DIR"), log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := eng.Store().Pool().Ping(r.Context()); err != nil {
 			http.Error(w, "database unavailable: "+err.Error(), http.StatusServiceUnavailable)

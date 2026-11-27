@@ -56,6 +56,11 @@ func runToPB(r engine.Run) *pb.Run {
 	if r.CompletedAt != nil {
 		out.CompletedAt = fmtTime(*r.CompletedAt)
 	}
+	out.ForkedFrom = r.ForkedFrom
+	out.ForkedAtCommand = -1
+	if r.ForkedAtCommand != nil {
+		out.ForkedAtCommand = int32(*r.ForkedAtCommand)
+	}
 	return out
 }
 
@@ -68,6 +73,13 @@ func eventToPB(e engine.Event) *pb.Event {
 	if e.LeaseToken != nil {
 		out.LeaseToken = *e.LeaseToken
 	}
+	if e.SourceRunID != nil {
+		out.SourceRunId = *e.SourceRunID
+	}
+	if e.SourceSeq != nil {
+		out.SourceSeq = int32(*e.SourceSeq)
+	}
+	out.Edited = e.Edited
 	return out
 }
 
@@ -86,6 +98,8 @@ func (s *Server) toStatus(op string, err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, engine.ErrRunExists):
 		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, engine.ErrInvalidFork):
+		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, engine.ErrRunFinished):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, context.Canceled):
@@ -175,6 +189,22 @@ func (s *Server) GetHistory(ctx context.Context, req *pb.GetHistoryRequest) (*pb
 		out.Events = append(out.Events, eventToPB(e))
 	}
 	return out, nil
+}
+
+func (s *Server) ForkRun(ctx context.Context, req *pb.ForkRunRequest) (*pb.ForkRunResponse, error) {
+	o := engine.ForkOptions{SourceRunID: req.SourceRunId, AtCommand: int(req.CommandId), NewRunID: req.RunId}
+	if req.Edit {
+		out, err := validJSON(req.OutputJson, "output_json")
+		if err != nil {
+			return nil, err
+		}
+		o.Output = out
+	}
+	id, err := s.store.ForkRun(ctx, o)
+	if err != nil {
+		return nil, s.toStatus("fork", err)
+	}
+	return &pb.ForkRunResponse{RunId: id}, nil
 }
 
 // --- worker API ---

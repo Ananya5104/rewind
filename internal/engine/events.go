@@ -54,6 +54,11 @@ type Event struct {
 	Payload    json.RawMessage `json:"payload"`
 	LeaseToken *int64          `json:"lease_token,omitempty"`
 	CreatedAt  time.Time       `json:"created_at"`
+	// Provenance for forked runs: the event this one was copied from, and
+	// whether its result was edited by a person rather than produced by code.
+	SourceRunID *string `json:"source_run_id,omitempty"`
+	SourceSeq   *int    `json:"source_seq,omitempty"`
+	Edited      bool    `json:"edited,omitempty"`
 }
 
 // Payloads for each event type.
