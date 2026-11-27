@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -204,10 +205,63 @@ func (q *Queue) Claim(ctx context.Context, queue, owner string, lease time.Durat
 	return jobs, nil
 }
 
+// DBTX is satisfied by a pool, a connection and a transaction, so the
+// *With functions below can run inside a caller's transaction (the workflow
+// engine finishes a task in the same transaction that appends to history).
+type DBTX interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// EnqueueKeyed inserts a job identified by a unique key (the workflow engine
+// uses one job row per workflow run, keyed by run id). It fails with a unique
+// violation if a job with that key already exists.
+func EnqueueKeyed(ctx context.Context, db DBTX, queue, key string, payload any, opts EnqueueOptions) (int64, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return 0, fmt.Errorf("marshal payload: %w", err)
+	}
+	if opts.MaxAttempts == 0 {
+		opts.MaxAttempts = 5
+	}
+	var id int64
+	err = db.QueryRow(ctx, `
+		INSERT INTO jobs (queue, key, payload, max_attempts, run_at)
+		VALUES ($1, $2, $3, $4, now() + $5 * interval '1 microsecond')
+		RETURNING id`,
+		queue, key, body, opts.MaxAttempts, opts.Delay.Microseconds()).Scan(&id)
+	return id, err
+}
+
+// RescheduleWith releases the lease and makes the job claimable again at
+// runAt (database time). Unlike Fail it is not a failure: the attempt counter
+// is reset, because the job did its work and simply has more to do later.
+// Fenced like Complete.
+func RescheduleWith(ctx context.Context, db DBTX, job Job, runAt time.Time) error {
+	tag, err := db.Exec(ctx, `
+		UPDATE jobs SET status = 'pending', attempts = 0, lease_owner = NULL, lease_expires_at = NULL,
+			run_at = $3, last_error = NULL, updated_at = now()
+		WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
+		job.ID, job.LeaseToken, runAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
 // Complete marks the job done. It succeeds only if the caller still holds the
 // lease (same fencing token, still running); otherwise it returns ErrLeaseLost.
 func (q *Queue) Complete(ctx context.Context, job Job) error {
-	tag, err := q.pool.Exec(ctx, `
+	return CompleteWith(ctx, q.pool, job)
+}
+
+// CompleteWith is Complete on an arbitrary connection or transaction.
+func CompleteWith(ctx context.Context, db DBTX, job Job) error {
+	tag, err := db.Exec(ctx, `
 		UPDATE jobs SET status = 'done', lease_owner = NULL, lease_expires_at = NULL, updated_at = now()
 		WHERE id = $1 AND lease_token = $2 AND status = 'running'`,
 		job.ID, job.LeaseToken)

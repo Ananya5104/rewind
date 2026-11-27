@@ -6,10 +6,8 @@
 package queue_test
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"os"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -18,47 +16,6 @@ import (
 	"rewind/internal/queue"
 	"rewind/internal/testutil"
 )
-
-func startWorker(t *testing.T, bin, url string, env map[string]string, args ...string) (*exec.Cmd, *bufio.Scanner) {
-	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Env = append(os.Environ(), "DATABASE_URL="+url)
-	for k, v := range env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
-	cmd.Stderr = os.Stderr
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
-	})
-	return cmd, bufio.NewScanner(out)
-}
-
-func readLine(t *testing.T, sc *bufio.Scanner, timeout time.Duration) string {
-	t.Helper()
-	ch := make(chan string, 1)
-	go func() {
-		if sc.Scan() {
-			ch <- sc.Text()
-		} else {
-			ch <- ""
-		}
-	}()
-	select {
-	case l := <-ch:
-		return l
-	case <-time.After(timeout):
-		t.Fatalf("no output from worker within %s", timeout)
-		return ""
-	}
-}
 
 // Done-when check for step 0: a job held by a worker killed with kill -9 is
 // not handed to anyone while the dead worker's lease is active, and is picked
@@ -74,10 +31,11 @@ func TestKilledWorkerJobIsReclaimedAfterLeaseExpiry(t *testing.T) {
 	}
 
 	const lease = 2 * time.Second
-	cmd, out := startWorker(t, bin, d.URL, map[string]string{
-		"QUEUE": "q", "LEASE_MS": fmt.Sprint(lease.Milliseconds()), "WORKER_NAME": "victim",
+	p := testutil.StartProcess(t, bin, map[string]string{
+		"DATABASE_URL": d.URL, "QUEUE": "q", "LEASE_MS": fmt.Sprint(lease.Milliseconds()), "WORKER_NAME": "victim",
 	}, "hang")
-	line := readLine(t, out, 30*time.Second)
+	cmd := p.Cmd
+	line := p.WaitLine(t, "CLAIMED", 30*time.Second)
 	var gotID, token int64
 	if _, err := fmt.Sscanf(line, "CLAIMED %d %d", &gotID, &token); err != nil || gotID != id {
 		t.Fatalf("unexpected worker output %q (%v)", line, err)
@@ -151,15 +109,13 @@ func TestWorkerProcessesNeverOverlapLeases(t *testing.T) {
 	const workers = 6
 	var cmds []*exec.Cmd
 	for i := 0; i < workers; i++ {
-		cmd, out := startWorker(t, bin, d.URL, map[string]string{
-			"QUEUE": "q", "LEASE_MS": "300", "WORKER_NAME": fmt.Sprintf("p%d", i), "CONCURRENCY": "8",
+		p := testutil.StartProcess(t, bin, map[string]string{
+			"DATABASE_URL": d.URL, "QUEUE": "q", "LEASE_MS": "300", "WORKER_NAME": fmt.Sprintf("p%d", i), "CONCURRENCY": "8",
 			// Every 50th job sleeps past its lease on its first attempt.
 			"SLOW_EVERY": "50", "SLOW_MS": "600",
 		}, "work")
-		if l := readLine(t, out, 30*time.Second); l != "READY" {
-			t.Fatalf("worker %d said %q", i, l)
-		}
-		cmds = append(cmds, cmd)
+		p.WaitLine(t, "READY", 30*time.Second)
+		cmds = append(cmds, p.Cmd)
 	}
 
 	testutil.Eventually(t, 60*time.Second, "all jobs done", func() (bool, error) {

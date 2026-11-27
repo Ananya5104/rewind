@@ -8,8 +8,14 @@ import (
 	"time"
 )
 
-// Handler processes one job. Returning an error records a failed attempt.
+// Handler processes one job. Returning nil completes the job; returning an
+// error records a failed attempt; returning ErrHandled means the handler has
+// already finished the job itself (completed or rescheduled it in its own
+// transaction) and the worker must not touch it.
 type Handler func(ctx context.Context, job Job) error
+
+// ErrHandled is returned by a Handler that finished the job itself.
+var ErrHandled = errors.New("queue: job finished by handler")
 
 // Worker polls one queue and runs up to Concurrency handlers at once.
 type Worker struct {
@@ -77,6 +83,9 @@ func (w *Worker) Run(ctx context.Context) error {
 
 func (w *Worker) process(ctx context.Context, job Job) {
 	herr := w.Handler(ctx, job)
+	if errors.Is(herr, ErrHandled) {
+		return
+	}
 	// Use a fresh context so a shutdown signal does not stop us recording the
 	// outcome of work that already happened.
 	finishCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
