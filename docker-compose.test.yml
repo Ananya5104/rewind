@@ -1,0 +1,40 @@
+# Test infrastructure. Runs the Go test suite inside Linux so that the
+# crash tests can use real POSIX signals (SIGKILL, SIGSTOP, SIGCONT).
+#
+#   ./scripts/test-go.sh            # all Go tests
+#   ./scripts/test-go.sh ./internal/queue/... -run Kill -count=5
+services:
+  postgres-test:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rewind
+      POSTGRES_PASSWORD: rewind
+      POSTGRES_DB: postgres
+    # tmpfs: test databases are throwaway; this makes CREATE DATABASE fast.
+    tmpfs:
+      - /var/lib/postgresql
+    command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off"]
+    ports:
+      - "15432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rewind -d postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  gotest:
+    image: golang:1.27-bookworm
+    working_dir: /src
+    volumes:
+      - .:/src
+      - gomod:/go/pkg/mod
+      - gocache:/root/.cache/go-build
+    environment:
+      REWIND_TEST_DATABASE_URL: postgres://rewind:rewind@postgres-test:5432/postgres?sslmode=disable
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+
+volumes:
+  gomod:
+  gocache:
