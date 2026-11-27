@@ -31,15 +31,16 @@ following only the README:
 | README section | Command | Result |
 |---|---|---|
 | Quickstart | `docker compose up -d --build`, `rewind start greet … --wait` | `completed "HELLO, ADA!"` |
+| Demo script | the kill-a-worker sequence from `docs/demo-script.md` | run survived SIGKILL; step 1 recorded once; timer fired under a new lease token |
 | Quickstart | `./scripts/quickstart-check.sh` | `QUICKSTART OK (worker killed mid-run; first step ran once)` |
 | Quickstart | `./scripts/debugger-scenario.sh` | `SCENARIO PASSED` (2 LLM calls reused, 1 live) |
 | Quickstart | browser at `http://localhost:7280` | runs list and timeline served by the server image |
 | Running the tests | `./scripts/test-go.sh` | all 5 Go packages `ok` |
 | Running the tests | `npm ci` then `npm test` in `sdk/ts`, `examples/worker`; `ui` | 14 / 3 / 7 passing |
-| Chaos | `go run ./cmd/chaos -duration 2m` (shortened; full 15-minute runs are in `chaos-results/`) | `PASS` |
-| Benchmarks | `./scripts/bench.sh -rates 50,100 -duration 20s -warmup 5s` | results file written to `bench/results/` |
+| Chaos | `go run ./cmd/chaos -duration 2m` (shortened; full 15-minute runs are in `chaos-results/`) | `PASS`: 479/479 runs, 22 faults (5 Postgres kills), 0 violations |
+| Benchmarks | `./scripts/bench.sh -rates 50,100 -duration 20s -warmup 5s -label verify` | `bench-…-verify.{json,md}` written; 50/s p99 35 ms, 100/s p99 49 ms, both sustained |
 
-The exact outputs of that verification are summarised in the final report.
+Verified on commit eea635a from a fresh clone in an empty directory, with no other stack running (Windows 11, Docker Desktop, Git Bash).
 
 ## 3. Interview questions about the project as a whole
 
