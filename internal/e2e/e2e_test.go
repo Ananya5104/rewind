@@ -46,10 +46,10 @@ func repoPath(t *testing.T, rel string) string {
 // Server is a running rewind-server process that can be killed and restarted
 // on the same ports.
 type Server struct {
-	t                    *testing.T
-	bin, dbURL           string
-	grpcPort, httpPort   int
-	proc                 *testutil.Proc
+	t                  *testing.T
+	bin, dbURL         string
+	grpcPort, httpPort int
+	proc               *testutil.Proc
 }
 
 func StartServer(t *testing.T, dbURL string) *Server {

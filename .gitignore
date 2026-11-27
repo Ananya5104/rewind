@@ -5,3 +5,5 @@ dist/
 .env
 /chaos-results/*.log
 coverage/
+.playwright-mcp/
+chaos-results/**/ledger.jsonl

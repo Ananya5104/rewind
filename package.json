@@ -1,7 +1,7 @@
 {
   "name": "rewind-monorepo",
   "private": true,
-  "workspaces": ["sdk/ts", "examples/worker"],
+  "workspaces": ["sdk/ts", "examples/worker", "loadtest/worker"],
   "engines": { "node": ">=24" },
   "scripts": {
     "typecheck": "npm run typecheck --workspaces --if-present",

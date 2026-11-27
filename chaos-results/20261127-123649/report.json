@@ -1,0 +1,30 @@
+{
+  "run": "20261127-123649",
+  "seed": 1795763209260145200,
+  "chaos_duration": "15m0s",
+  "rate_per_sec": 4,
+  "settled_in": "5m1s",
+  "faults": {
+    "kill-postgres": 26,
+    "kill-server": 48,
+    "kill-worker": 69,
+    "pause-worker": 23
+  },
+  "pass": false,
+  "report": {
+    "runs_expected": 3600,
+    "runs_completed": 3599,
+    "events_checked": 35994,
+    "steps_checked": 18000,
+    "executions": 18070,
+    "dead_tasks": 0,
+    "allowed_reexecutions": 73,
+    "lost": [
+      "chaos-002878: status running"
+    ],
+    "wrong_result": null,
+    "history_violations": null,
+    "finished_step_rerun": null,
+    "signal_violations": null
+  }
+}

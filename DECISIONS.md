@@ -329,6 +329,67 @@ container healthcheck (no curl in the image).
 
 ---
 
+## Step 4 — Chaos testing and benchmarks
+
+### D-4.1 Checking "no finished step re-run" from recorded data, with lease tokens
+- **Problem:** a step may legitimately run twice (crash after the side effect,
+  before the save). A naive "each step ran once" check would fail correct
+  runs; a timestamp comparison between "completion committed" and "execution
+  started" depends on clocks in different containers.
+- **Chosen:** each step execution reports `(run, step, lease_token)` to a ledger
+  before returning; each `StepCompleted` stores the token of its writer. If
+  `StepCompleted` was committed under token T, then (by fencing) any task with
+  token > T was claimed after that commit and saw the completion in history,
+  so an execution under a token > T is a real violation. Executions under
+  tokens < T are the at-least-once window (reported, allowed). Exactly one
+  execution under T itself. No clocks involved.
+- The checker has its own tests that build violating histories/ledgers by hand
+  and assert each violation is detected.
+
+### D-4.2 The ledger lives in the harness process, not in the system under test
+Workers POST to an HTTP endpoint in the harness (via `host.docker.internal`).
+The harness is never killed, so the ledger survives every fault. Kept in memory
+and appended to `ledger.jsonl` for post-mortems.
+
+### D-4.3 Fault menu and weights
+45% SIGKILL a worker (restart after 0–3 s), 15% freeze a worker for 1.5x its
+lease with `docker pause` (cgroup freezer; equivalent to SIGSTOP for the whole
+container, creating a zombie), 25% SIGKILL the server, 15% SIGKILL Postgres
+(crash recovery from WAL with fsync on). A fault every 2–8 s. Overlapping
+faults on *different* containers are allowed; the same container is never
+faulted twice at once. The seed is printed and recorded so a fault schedule can
+be replayed (the timing of the system's reactions still varies).
+
+### D-4.4 The harness tolerates ambiguity like a real client would
+Starts use client-chosen run ids and are retried until success or
+`ALREADY_EXISTS` (an ambiguous failure followed by "already exists" means the
+first try worked). Signals are retried; a duplicate send leaves an extra
+unconsumed signal in the inbox, and the checker requires exactly one
+`SignalReceived` per run (signal sends are at-least-once at the API level).
+
+### D-4.5 Benchmarks: open-loop arrivals, latency from the intended start
+- **Coordinated omission:** a closed-loop client (send, wait, send) slows down
+  when the server slows down, so it stops sampling exactly when latency is bad.
+  `loadgen` schedules start *i* at `t0 + i/rate` and fires it at that time no
+  matter what; latency = `completed_at − intended start`, so time spent queued
+  behind a slow server is counted.
+- **Clocks:** completion times come from Postgres (`clock_timestamp()` in the
+  completing transaction). `loadgen` runs in a container on the same Docker
+  host, so both read the same kernel clock.
+- **Sustained** means: all measured runs finished within the drain window, no
+  start errors, and completion throughput ≥ 95% of the target rate.
+- Percentiles are exact nearest-rank over every measured run (no sampling,
+  no histogram approximation).
+- The numbers describe this machine (Docker Desktop on Windows, WSL2). The
+  results file records CPU, core count, memory, kernel, worker count and commit.
+
+### D-4.6 `completed_at` uses `clock_timestamp()`
+`now()` in Postgres is the *transaction start* time. For latency measurement,
+the completion timestamp should be as late as possible in the completing
+transaction, so `completed_at = clock_timestamp()`.
+
+---
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.
@@ -340,3 +401,5 @@ Real bugs found while building, in the order they were found.
 | B-3 | 2 | `TestFrozenWorkerStaleWriteIsRejected`: the resumed stale worker's write failed with `context canceled` instead of a fencing rejection | `Store.inTx` created a detached write context but the transaction callbacks closed over the caller's context. The heartbeat had already cancelled that context, so the write died locally before reaching the fencing check. Safe by accident, but it meant (a) the fencing path was not what protected us and (b) legitimate writes after a cancellation could fail the same way | `inTx` now passes its write context into the callback (`fn(ctx, tx)`), and the test asserts the rejection reason is `lease lost` |
 | B-4 | 2 | (tooling) SIGSTOP test timed out: worker never printed its hold marker | A scripted edit that added the hold point to the test worker silently did not apply (escaped `\n` in the search string did not match); the build used the old code | Applied the edit with an exact-match tool; the test caught it, which is what tests are for |
 | B-5 | 3 | The LISTEN/NOTIFY wake-up never worked: notifier logged `unrecognized configuration parameter "pool_max_conns"` every second; long polls still returned work, so nothing visibly failed | The notifier opened its dedicated connection with `pgx.Connect(url)`. The URL carried pool-only parameters (`pool_max_conns`), which plain `pgx.Connect` forwards to Postgres as run-time settings. Worse, `TestPollIsWokenByNotify` passed anyway: each failed reconnect calls `wakeAll()`, which woke the poller | Parse with `pgxpool.ParseConfig` and connect with its `ConnConfig`. The test now also asserts `Notifier.Received() > 0`, so it can only pass via a real notification |
+| B-6 | 4 | **Found by the 15-minute chaos run** (run `20261127-123649`, seed 1795763209260145200): 3599 of 3600 runs completed; `chaos-002878` stayed `running` forever. Ledger: steps s1, s2 executed, then nothing, although the harness had sent its signal | `ConsumeSignal` was not idempotent on retry. Postgres was SIGKILLed and then the server was SIGKILLed right while the worker's `ConsumeSignal` was in flight: the transaction (mark signal consumed + append `SignalReceived`) committed but the reply was lost. The SDK retried; the inbox no longer had an unconsumed signal, so the server said "not found", and the worker parked the run until a signal that would never come. Step 3 had made `RecordEvent` idempotent but missed this RPC | `consumeSignal` first checks whether event `seq` already exists with the caller's lease token and is the `SignalReceived` for that command; if so it returns that delivery. Regression test `TestConsumeSignalRetryIsIdempotent` failed before the fix and passes after. Chaos re-run afterwards (see Step 4 results). The harness now dumps the run, task row, history and signals of any unfinished run before tearing the stack down |
+| B-7 | 4 | (benchmark tooling) First benchmark run: every StartWorkflow failed, and the results file showed 0 throughput with no explanation | Two problems. (1) `loadgen` read `REWIND_ADDRESS`, which the shared server image sets to `localhost:7233` for the CLI, so it dialled itself. (2) `docker compose build` skips services behind a profile, so the `loadgen` image was not rebuilt and a fix didn't take effect. Also `loadgen` did not print its errors | Set `REWIND_ADDRESS: server:7233` on the loadgen service; `scripts/bench.sh` builds with `--profile bench`; loadgen logs the first three start errors. The broken results files were deleted, not published |

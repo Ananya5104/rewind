@@ -1,0 +1,47 @@
+# Stack for benchmarks (scripts/bench.sh). Postgres runs with default
+# durability settings (fsync on): numbers include real commit costs.
+name: rewind-bench
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rewind
+      POSTGRES_PASSWORD: rewind
+      POSTGRES_DB: rewind
+    command: ["postgres", "-c", "max_connections=300"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rewind -d rewind"]
+      interval: 1s
+      retries: 60
+
+  server:
+    build: { context: ., dockerfile: docker/server.Dockerfile }
+    environment:
+      DATABASE_URL: postgres://rewind:rewind@postgres:5432/rewind?sslmode=disable&pool_max_conns=${BENCH_POOL:-32}
+    depends_on: { postgres: { condition: service_healthy } }
+
+  worker:
+    build: { context: ., dockerfile: docker/loadtest-worker.Dockerfile }
+    deploy: { replicas: "${BENCH_WORKERS:-4}" }
+    environment:
+      REWIND_ADDRESS: server:7233
+      CONCURRENCY: "${BENCH_WORKER_CONCURRENCY:-32}"
+      LEASE_MS: "30000"
+      TASK_QUEUE: "${BENCH_QUEUE:-default}"
+    depends_on: [server]
+
+  loadgen:
+    build: { context: ., dockerfile: docker/server.Dockerfile }
+    profiles: ["bench"]
+    entrypoint: ["loadgen"]
+    environment:
+      REWIND_ADDRESS: server:7233   # the image default (localhost) is for the CLI inside the server container
+      BENCH_WORKERS: "${BENCH_WORKERS:-4}"
+      BENCH_WORKER_CONCURRENCY: "${BENCH_WORKER_CONCURRENCY:-32}"
+      GIT_COMMIT: "${GIT_COMMIT:-}"
+    volumes: ["./bench/results:/results"]
+    depends_on: [server]
+
+volumes:
+  pgdata:

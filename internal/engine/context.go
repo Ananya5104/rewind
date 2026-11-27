@@ -48,11 +48,12 @@ type Context struct {
 	ctx           context.Context
 	runID         string
 	hist          *history
-	next          int                     // command id the next call gets
-	clock         func() time.Time        // estimate of the database clock (see newClock)
-	append        func(ev *Event) error   // fenced append to history
+	next          int                   // command id the next call gets
+	clock         func() time.Time      // estimate of the database clock (see newClock)
+	append        func(ev *Event) error // fenced append to history
 	consumeSignal func(name string, ev *Event) (bool, error)
 	cancelled     func() bool // has cancellation been requested?
+	leaseToken    int64
 
 	suspended bool
 	wakeAt    time.Time
@@ -171,6 +172,10 @@ type StepInfo struct {
 	Name      string
 	CommandID int
 	Attempt   int
+	// LeaseToken is the fencing token of the task executing the step. It
+	// strictly increases each time the run changes hands, so downstream
+	// systems can reject writes from a worker that has been replaced.
+	LeaseToken int64
 }
 
 // IdempotencyKey is stable across every attempt and every re-execution of this
@@ -250,7 +255,7 @@ func Step[T any](c *Context, name string, fn func(ctx context.Context, info Step
 	}
 
 	attempt := c.hist.count(cmd, EventStepFailed) + 1
-	info := StepInfo{RunID: c.runID, Name: name, CommandID: cmd, Attempt: attempt}
+	info := StepInfo{RunID: c.runID, Name: name, CommandID: cmd, Attempt: attempt, LeaseToken: c.leaseToken}
 	out, err := runStep(c.ctx, fn, info)
 	if err == nil {
 		raw, merr := json.Marshal(out)

@@ -1,0 +1,40 @@
+# Stack for the chaos harness (go run ./cmd/chaos). Separate project name and
+# ports from the dev stack. Containers are NOT auto-restarted: the harness
+# kills and restarts them itself, on its own schedule.
+name: rewind-chaos
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rewind
+      POSTGRES_PASSWORD: rewind
+      POSTGRES_DB: rewind
+    # Durability settings left at their defaults (fsync=on, synchronous_commit=on):
+    # the harness SIGKILLs Postgres and expects committed data to survive.
+    ports: ["35433:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rewind -d rewind"]
+      interval: 1s
+      retries: 60
+
+  server:
+    build: { context: ., dockerfile: docker/server.Dockerfile }
+    environment:
+      DATABASE_URL: postgres://rewind:rewind@postgres:5432/rewind?sslmode=disable
+    ports: ["37233:7233"]
+    depends_on: { postgres: { condition: service_healthy } }
+
+  worker:
+    build: { context: ., dockerfile: docker/loadtest-worker.Dockerfile }
+    deploy: { replicas: 3 }
+    environment:
+      REWIND_ADDRESS: server:7233
+      LEDGER_URL: http://host.docker.internal:38080
+      LEASE_MS: "5000"
+      CONCURRENCY: "16"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: [server]
+
+volumes:
+  pgdata:

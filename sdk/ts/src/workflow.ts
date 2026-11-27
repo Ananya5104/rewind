@@ -37,6 +37,12 @@ export interface StepInfo {
   idempotencyKey: string;
   /** Aborted when the worker loses its lease or the run is cancelled. */
   signal: AbortSignal;
+  /**
+   * Fencing token of the task executing this step. Strictly increases each
+   * time the run changes hands; downstream systems can use it to reject
+   * writes from a worker that has since been replaced.
+   */
+  leaseToken: number;
 }
 
 export type WorkflowFn<I = any, O = any> = (ctx: WorkflowContext, input: I) => Promise<O>;
@@ -103,9 +109,11 @@ export class TaskState {
   private readonly clockStart = performance.now();
 
   readonly io: TaskIO;
+  readonly leaseToken: number;
 
-  constructor(runId: string, history: PbEvent[], dbNow: Date, io: TaskIO) {
+  constructor(runId: string, history: PbEvent[], dbNow: Date, io: TaskIO, leaseToken = 0) {
     this.io = io;
+    this.leaseToken = leaseToken;
     this.runId = runId;
     this.events = [];
     for (const e of history) this.add(e);
@@ -262,7 +270,7 @@ export class WorkflowContext {
     const attempt = s.count(cmd, 'StepFailed') + 1;
     const info: StepInfo = {
       runId: s.runId, name, commandId: cmd, attempt,
-      idempotencyKey: `${s.runId}/${cmd}/${name}`, signal: s.abort.signal,
+      idempotencyKey: `${s.runId}/${cmd}/${name}`, signal: s.abort.signal, leaseToken: s.leaseToken,
     };
     let out: T;
     try {

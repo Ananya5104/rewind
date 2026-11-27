@@ -230,7 +230,7 @@ func (s *Store) FinishRun(ctx context.Context, runID string, job queue.Job, ev *
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4, ''),
-				updated_at = now(), completed_at = now()
+				updated_at = now(), completed_at = clock_timestamp()
 			WHERE id = $1`, runID, status, result, errMsg); err != nil {
 			return err
 		}
@@ -324,9 +324,34 @@ func (s *Store) consumeSignal(ctx context.Context, runID string, job queue.Job, 
 		if err := queue.LockLease(ctx, tx, job); err != nil {
 			return err
 		}
+		// Idempotent retry (bug B-6): if event ev.Seq already exists and this
+		// task wrote it, an earlier attempt of this same call committed and
+		// its response was lost. Return that delivery instead of looking in
+		// the inbox again (where the signal is already marked consumed).
+		var exType string
+		var exCmd *int
+		var exPayload json.RawMessage
+		var exToken *int64
+		var exCreated time.Time
+		err := tx.QueryRow(ctx, `
+			SELECT type, command_id, payload, lease_token, created_at FROM workflow_events
+			WHERE run_id = $1 AND seq = $2`, runID, ev.Seq).Scan(&exType, &exCmd, &exPayload, &exToken, &exCreated)
+		if err == nil {
+			if exToken != nil && *exToken == job.LeaseToken && exType == string(EventSignalReceived) &&
+				exCmd != nil && ev.CommandID != nil && *exCmd == *ev.CommandID {
+				ev.Payload, ev.LeaseToken, ev.CreatedAt = exPayload, exToken, exCreated
+				found = true
+				return nil
+			}
+			return ErrHistoryConflict
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+
 		var id int64
 		var payload json.RawMessage
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			SELECT id, payload FROM workflow_signals
 			WHERE run_id = $1 AND name = $2 AND consumed_seq IS NULL
 			ORDER BY id LIMIT 1 FOR UPDATE`, runID, name).Scan(&id, &payload)

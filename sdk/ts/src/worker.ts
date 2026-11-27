@@ -97,7 +97,7 @@ export class Worker {
         return res.found ? res.event : null;
       },
     };
-    const state = new TaskState(run.id, task.history, new Date(task.db_now), io);
+    const state = new TaskState(run.id, task.history, new Date(task.db_now), io, token.lease_token);
 
     if (run.cancel_requested) {
       await this.finish(token, state, { kind: 'cancelled' }, retry);

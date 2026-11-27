@@ -5,6 +5,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY sdk/ts/package.json sdk/ts/
 COPY examples/worker/package.json examples/worker/
+COPY loadtest/worker/package.json loadtest/worker/
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY proto proto
 COPY sdk/ts/src sdk/ts/src

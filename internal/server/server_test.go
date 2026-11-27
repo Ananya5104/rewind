@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"io"
 	"log/slog"
 	"net"
@@ -188,4 +190,38 @@ func TestClientErrorsMapToCodes(t *testing.T) {
 	if _, err := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x", InputJson: "{nope"}); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("bad json: %v", err)
 	}
+}
+
+// Regression test for bug B-6 (found by the 15-minute chaos run): if
+// ConsumeSignal commits but its response is lost (server or Postgres killed),
+// the worker's retry must get the same signal back, not "not found" — or the
+// run parks forever waiting for a signal that is already in its history.
+func TestConsumeSignalRetryIsIdempotent(t *testing.T) {
+	c, _ := startServer(t, 100*time.Millisecond)
+	ctx := context.Background()
+	start, _ := c.StartWorkflow(ctx, &pb.StartWorkflowRequest{WorkflowType: "x"})
+	if _, err := c.SignalWorkflow(ctx, &pb.SignalWorkflowRequest{RunId: start.RunId, Name: "go", PayloadJson: `{"k":7}`}); err != nil {
+		t.Fatal(err)
+	}
+	task := poll(t, c, 5000)
+	req := &pb.ConsumeSignalRequest{Token: task.Token, Name: "go", Seq: 2, CommandId: 0}
+	first, err := c.ConsumeSignal(ctx, req)
+	if err != nil || !first.Found {
+		t.Fatalf("first consume: %v %v", first, err)
+	}
+	retry, err := c.ConsumeSignal(ctx, req) // same request again: the "lost response" retry
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !retry.Found || !sameJSON(retry.Event.PayloadJson, first.Event.PayloadJson) || retry.Event.Seq != 2 {
+		t.Fatalf("retry after a committed consume: found=%v event=%v; want the same signal", retry.Found, retry.Event)
+	}
+}
+
+func sameJSON(a, b string) bool {
+	var x, y any
+	if json.Unmarshal([]byte(a), &x) != nil || json.Unmarshal([]byte(b), &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }

@@ -211,7 +211,8 @@ func (w *Worker) executeTask(ctx context.Context, job queue.Job, runID string) e
 			}
 			return found, nil
 		},
-		cancelled: cancelRequested.Load,
+		cancelled:  cancelRequested.Load,
+		leaseToken: job.LeaseToken,
 	}
 
 	result, wfErr := callWorkflow(fn, wctx, run.Input)
