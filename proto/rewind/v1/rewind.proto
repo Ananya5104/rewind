@@ -27,6 +27,10 @@ service Rewind {
   // re-executed); if edit is set, output_json becomes the result of step
   // command_id; the rest runs live.
   rpc ForkRun(ForkRunRequest) returns (ForkRunResponse);
+  // ArchiveRuns moves up to batch_size finished runs older than
+  // older_than_seconds (and their events, signals and task rows) to the
+  // archive tables. Archived runs stay readable through GetRun/GetHistory.
+  rpc ArchiveRuns(ArchiveRunsRequest) returns (ArchiveRunsResponse);
 
   rpc PollTask(PollTaskRequest) returns (PollTaskResponse);
   rpc RecordEvent(RecordEventRequest) returns (RecordEventResponse);
@@ -49,6 +53,7 @@ message Run {
   string created_at = 10;     // RFC 3339, database clock
   string updated_at = 11;
   string completed_at = 12;   // empty while running
+  bool archived = 15;         // moved to the archive (read-only)
   string forked_from = 13;    // source run, if this run is a fork
   int32 forked_at_command = 14; // -1 if not a fork
 }
@@ -114,6 +119,12 @@ message ForkRunRequest {
   string run_id = 5;          // optional id for the new run
 }
 message ForkRunResponse { string run_id = 1; }
+
+message ArchiveRunsRequest {
+  int64 older_than_seconds = 1;
+  int32 batch_size = 2;       // default 1000
+}
+message ArchiveRunsResponse { int32 archived = 1; }
 
 message PollTaskRequest {
   string task_queue = 1;

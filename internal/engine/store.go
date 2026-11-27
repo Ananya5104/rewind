@@ -30,6 +30,9 @@ type Run struct {
 	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
 	ForkedFrom      string          `json:"forked_from,omitempty"`
 	ForkedAtCommand *int            `json:"forked_at_command,omitempty"`
+	// Archived is true for a finished run that was moved to the archive
+	// tables (read-only from then on).
+	Archived bool `json:"archived,omitempty"`
 }
 
 // Run statuses.
@@ -112,21 +115,30 @@ func scanRun(row pgx.Row) (Run, error) {
 	return r, err
 }
 
-// GetRun loads one run.
+// GetRun loads one run, from the archive if it has been archived.
 func (s *Store) GetRun(ctx context.Context, id string) (Run, error) {
 	r, err := scanRun(s.pool.QueryRow(ctx, `SELECT `+runColumns+` FROM workflow_runs WHERE id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return r, ErrRunNotFound
+		return s.getArchivedRun(ctx, id)
 	}
 	return r, err
 }
 
-// History returns a run's events in order.
+// History returns a run's events in order (from the archive if the run has
+// been archived).
 func (s *Store) History(ctx context.Context, runID string) ([]Event, error) {
+	evs, err := s.history(ctx, "workflow_events", runID)
+	if err != nil || len(evs) > 0 {
+		return evs, err
+	}
+	return s.history(ctx, "archived_events", runID)
+}
+
+func (s *Store) history(ctx context.Context, table, runID string) ([]Event, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT seq, type, command_id, coalesce(name, ''), payload, lease_token, created_at,
 		       source_run_id, source_seq, edited
-		FROM workflow_events WHERE run_id = $1 ORDER BY seq`, runID)
+		FROM `+table+` WHERE run_id = $1 ORDER BY seq`, runID)
 	if err != nil {
 		return nil, err
 	}

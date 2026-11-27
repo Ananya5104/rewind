@@ -28,6 +28,9 @@ type Server struct {
 	notifier *Notifier
 	log      *slog.Logger
 
+	// Admission is optional backpressure for starts and forks (nil = none).
+	Admission *Admission
+
 	// PollFallback is how often a waiting PollTask re-checks the queue when no
 	// notification arrives (needed for timers and retries coming due).
 	PollFallback time.Duration
@@ -56,6 +59,7 @@ func runToPB(r engine.Run) *pb.Run {
 	if r.CompletedAt != nil {
 		out.CompletedAt = fmtTime(*r.CompletedAt)
 	}
+	out.Archived = r.Archived
 	out.ForkedFrom = r.ForkedFrom
 	out.ForkedAtCommand = -1
 	if r.ForkedAtCommand != nil {
@@ -98,6 +102,8 @@ func (s *Server) toStatus(op string, err error) error {
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, engine.ErrRunExists):
 		return status.Error(codes.AlreadyExists, err.Error())
+	case errors.Is(err, ErrOverloaded):
+		return status.Error(codes.ResourceExhausted, err.Error())
 	case errors.Is(err, engine.ErrInvalidFork):
 		return status.Error(codes.InvalidArgument, err.Error())
 	case errors.Is(err, engine.ErrRunFinished):
@@ -131,10 +137,16 @@ func (s *Server) StartWorkflow(ctx context.Context, req *pb.StartWorkflowRequest
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.eng.Start(ctx, req.WorkflowType, input, engine.StartOptions{ID: req.RunId, TaskQueue: req.TaskQueue})
+	release, err := s.Admission.Admit(ctx, queueOr(req.TaskQueue))
 	if err != nil {
 		return nil, s.toStatus("start", err)
 	}
+	id, err := s.eng.Start(ctx, req.WorkflowType, input, engine.StartOptions{ID: req.RunId, TaskQueue: req.TaskQueue})
+	release()
+	if err != nil {
+		return nil, s.toStatus("start", err)
+	}
+	s.notifier.Publish(queueOr(req.TaskQueue), 1)
 	return &pb.StartWorkflowResponse{RunId: id}, nil
 }
 
@@ -146,6 +158,7 @@ func (s *Server) SignalWorkflow(ctx context.Context, req *pb.SignalWorkflowReque
 	if err := s.store.SendSignal(ctx, req.RunId, req.Name, payload); err != nil {
 		return nil, s.toStatus("signal", err)
 	}
+	s.publishRun(ctx, req.RunId)
 	return &pb.SignalWorkflowResponse{}, nil
 }
 
@@ -153,6 +166,7 @@ func (s *Server) CancelWorkflow(ctx context.Context, req *pb.CancelWorkflowReque
 	if err := s.eng.Cancel(ctx, req.RunId, req.Reason); err != nil {
 		return nil, s.toStatus("cancel", err)
 	}
+	s.publishRun(ctx, req.RunId)
 	return &pb.CancelWorkflowResponse{}, nil
 }
 
@@ -200,11 +214,28 @@ func (s *Server) ForkRun(ctx context.Context, req *pb.ForkRunRequest) (*pb.ForkR
 		}
 		o.Output = out
 	}
-	id, err := s.store.ForkRun(ctx, o)
+	release, err := s.AdmitRun(ctx, req.SourceRunId)
 	if err != nil {
 		return nil, s.toStatus("fork", err)
 	}
+	id, err := s.store.ForkRun(ctx, o)
+	release()
+	if err != nil {
+		return nil, s.toStatus("fork", err)
+	}
+	s.publishRun(ctx, id)
 	return &pb.ForkRunResponse{RunId: id}, nil
+}
+
+func (s *Server) ArchiveRuns(ctx context.Context, req *pb.ArchiveRunsRequest) (*pb.ArchiveRunsResponse, error) {
+	if req.OlderThanSeconds < 0 {
+		return nil, status.Error(codes.InvalidArgument, "older_than_seconds must be >= 0")
+	}
+	n, err := s.store.ArchiveRuns(ctx, time.Duration(req.OlderThanSeconds)*time.Second, int(req.BatchSize))
+	if err != nil {
+		return nil, s.toStatus("archive", err)
+	}
+	return &pb.ArchiveRunsResponse{Archived: int32(n)}, nil
 }
 
 // --- worker API ---
@@ -225,8 +256,18 @@ func (s *Server) PollTask(ctx context.Context, req *pb.PollTaskRequest) (*pb.Pol
 	lease := ms(req.LeaseMs, 30*time.Second)
 	deadline := time.Now().Add(ms(req.WaitMs, 20*time.Second))
 	for {
-		woken := s.notifier.Wait(req.TaskQueue) // before checking, so no wake-up is missed
+		woken, stopWaiting := s.notifier.Wait(req.TaskQueue) // before checking, so no wake-up is missed
 		jobs, err := s.q.Claim(ctx, req.TaskQueue, req.WorkerIdentity, lease, 1)
+		if err != nil || len(jobs) == 1 {
+			stopWaiting()
+			// If we were woken but found work anyway, pass the wake-up on to
+			// another waiting poll so it is not lost.
+			select {
+			case <-woken:
+				s.notifier.Publish(req.TaskQueue, 1)
+			default:
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return &pb.PollTaskResponse{}, nil
@@ -238,30 +279,66 @@ func (s *Server) PollTask(ctx context.Context, req *pb.PollTaskRequest) (*pb.Pol
 			if err != nil {
 				return nil, s.toStatus("poll", err)
 			}
-			if ok {
-				if ctx.Err() != nil {
-					// The worker went away while we claimed for it: give the
-					// task back now instead of waiting for the lease to expire.
-					_ = queue.RescheduleWith(context.Background(), s.store.Pool(), jobs[0], time.Time{})
-					return &pb.PollTaskResponse{}, nil
-				}
-				return resp, nil
+			if !ok {
+				continue // stale task for a finished run; look again
 			}
-			continue // stale task for a finished run; look again
+			if ctx.Err() != nil {
+				// The worker went away while we claimed for it: give the task
+				// back now instead of waiting for the lease to expire.
+				_ = queue.RescheduleWith(context.Background(), s.store.Pool(), jobs[0], time.Time{})
+				s.notifier.Publish(req.TaskQueue, 1)
+				return &pb.PollTaskResponse{}, nil
+			}
+			return resp, nil
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
+			stopWaiting()
 			return &pb.PollTaskResponse{}, nil
 		}
-		wait := min(s.PollFallback, remaining)
 		select {
 		case <-woken:
-		case <-time.After(wait):
+		case <-time.After(min(s.PollFallback, remaining)):
 		case <-ctx.Done():
+			stopWaiting()
 			return &pb.PollTaskResponse{}, nil
 		}
+		stopWaiting()
 	}
 }
+
+func queueOr(q string) string {
+	if q == "" {
+		return "default"
+	}
+	return q
+}
+
+// publishRun wakes a poll on the task queue of run id (after a signal,
+// cancel or fork made it runnable).
+func (s *Server) publishRun(ctx context.Context, id string) {
+	if r, err := s.store.GetRun(ctx, id); err == nil {
+		s.notifier.Publish(r.TaskQueue, 1)
+	}
+}
+
+// AdmitRun applies admission control for new work on the queue of run id
+// (used for forks, which inherit the source run's queue).
+func (s *Server) AdmitRun(ctx context.Context, runID string) (func(), error) {
+	q := "default"
+	if r, err := s.store.GetRun(ctx, runID); err == nil {
+		q = r.TaskQueue
+	}
+	return s.Admission.Admit(ctx, q)
+}
+
+// AdmitQueue applies admission control for a new run on queue.
+func (s *Server) AdmitQueue(ctx context.Context, queue string) (func(), error) {
+	return s.Admission.Admit(ctx, queueOr(queue))
+}
+
+// Publish is used by the HTTP API after it makes a run runnable.
+func (s *Server) Publish(ctx context.Context, runID string) { s.publishRun(ctx, runID) }
 
 type taskPayload struct {
 	RunID string `json:"run_id"`

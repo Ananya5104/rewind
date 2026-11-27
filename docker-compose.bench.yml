@@ -19,6 +19,8 @@ services:
     build: { context: ., dockerfile: docker/server.Dockerfile }
     environment:
       DATABASE_URL: postgres://rewind:rewind@postgres:5432/rewind?sslmode=disable&pool_max_conns=${BENCH_POOL:-32}
+      REWIND_MAX_BACKLOG: "${BENCH_MAX_BACKLOG:-1000}"
+      REWIND_MAX_CONCURRENT_STARTS: "${BENCH_MAX_STARTS:-8}"
     depends_on: { postgres: { condition: service_healthy } }
 
   worker:

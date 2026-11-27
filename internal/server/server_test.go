@@ -3,10 +3,10 @@ package server_test
 import (
 	"context"
 	"encoding/json"
-	"reflect"
 	"io"
 	"log/slog"
 	"net"
+	"reflect"
 	"testing"
 	"time"
 
@@ -29,6 +29,13 @@ func startServer(t *testing.T, fallback time.Duration) (pb.RewindClient, *testut
 func startServerN(t *testing.T, fallback time.Duration) (pb.RewindClient, *testutil.DB, *server.Notifier) {
 	t.Helper()
 	d := testutil.NewDB(t)
+	c, n := startServerOn(t, d, fallback)
+	return c, d, n
+}
+
+// startServerOn starts a server (a replica) on an existing database.
+func startServerOn(t *testing.T, d *testutil.DB, fallback time.Duration) (pb.RewindClient, *server.Notifier) {
+	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -50,7 +57,7 @@ func startServerN(t *testing.T, fallback time.Duration) (pb.RewindClient, *testu
 	}
 	t.Cleanup(func() { conn.Close() })
 	time.Sleep(200 * time.Millisecond) // let the notifier LISTEN
-	return pb.NewRewindClient(conn), d, n
+	return pb.NewRewindClient(conn), n
 }
 
 func poll(t *testing.T, c pb.RewindClient, waitMs int32) *pb.PollTaskResponse {
@@ -66,10 +73,10 @@ func stepEvent(seq, cmd int32) *pb.Event {
 	return &pb.Event{Seq: seq, Type: "StepCompleted", CommandId: cmd, Name: "s", PayloadJson: `{"output":1}`}
 }
 
-// A long poll is woken by NOTIFY when a run starts, not by the fallback timer
-// (set to 30s here).
-func TestPollIsWokenByNotify(t *testing.T) {
-	c, _, n := startServerN(t, 30*time.Second)
+// A long poll is woken immediately when a run starts on the same server
+// (in-process publish), not by the fallback timer (set to 30 s here).
+func TestPollIsWokenWhenARunStarts(t *testing.T) {
+	c, _ := startServer(t, 30*time.Second)
 	got := make(chan *pb.PollTaskResponse, 1)
 	go func() { got <- poll(t, c, 20000) }()
 	time.Sleep(300 * time.Millisecond)
@@ -79,22 +86,64 @@ func TestPollIsWokenByNotify(t *testing.T) {
 	}
 	select {
 	case r := <-got:
-		if !r.HasTask {
-			t.Fatal("poll returned without a task")
+		if !r.HasTask || len(r.History) != 1 || r.History[0].Type != "WorkflowStarted" {
+			t.Fatalf("unexpected poll result: %v", r)
 		}
 		if el := time.Since(t0); el > 2*time.Second {
 			t.Fatalf("poll took %v to notice the new run", el)
 		}
-		if len(r.History) != 1 || r.History[0].Type != "WorkflowStarted" {
-			t.Fatalf("history = %v", r.History)
-		}
-		// Prove the wake-up came from a real NOTIFY (and not, say, from the
-		// notifier waking everyone after a failed reconnect: bug B-5).
-		if n.Received() == 0 {
-			t.Fatal("no notification was received; the poll was woken some other way")
-		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("long poll was not woken by the new run")
+	}
+}
+
+// With two server replicas on one database, a run started on server A wakes
+// a long poll waiting on server B, via the coalesced NOTIFY.
+func TestPollOnAnotherServerIsWokenByNotify(t *testing.T) {
+	a, d, _ := startServerN(t, 30*time.Second)
+	b, nb := startServerOn(t, d, 30*time.Second)
+	got := make(chan *pb.PollTaskResponse, 1)
+	go func() { got <- poll(t, b, 20000) }()
+	time.Sleep(300 * time.Millisecond)
+	t0 := time.Now()
+	if _, err := a.StartWorkflow(context.Background(), &pb.StartWorkflowRequest{WorkflowType: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-got:
+		if !r.HasTask {
+			t.Fatal("no task")
+		}
+		if el := time.Since(t0); el > 2*time.Second {
+			t.Fatalf("server B took %v to notice", el)
+		}
+		if nb.Received() == 0 {
+			t.Fatal("server B received no NOTIFY; it was woken some other way")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("poll on server B was not woken")
+	}
+}
+
+// One runnable task wakes one waiting poll, not all of them (no thundering herd).
+func TestPublishWakesOnePollPerTask(t *testing.T) {
+	n := server.NewNotifier("unused", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var chans []<-chan struct{}
+	for i := 0; i < 5; i++ {
+		ch, _ := n.Wait("q")
+		chans = append(chans, ch)
+	}
+	n.Publish("q", 2)
+	woken := 0
+	for _, ch := range chans {
+		select {
+		case <-ch:
+			woken++
+		default:
+		}
+	}
+	if woken != 2 {
+		t.Fatalf("%d polls woken for 2 tasks", woken)
 	}
 }
 

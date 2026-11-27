@@ -24,8 +24,8 @@ import (
 //
 // If uiDir is set, every other GET path serves the built UI (single-page app:
 // unknown paths fall back to index.html).
-func HTTPAPI(eng *engine.Engine, uiDir string, log *slog.Logger) http.Handler {
-	h := &httpAPI{eng: eng, store: eng.Store(), log: log}
+func HTTPAPI(eng *engine.Engine, srv *Server, uiDir string, log *slog.Logger) http.Handler {
+	h := &httpAPI{eng: eng, store: eng.Store(), log: log, srv: srv}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/runs", h.listRuns)
 	mux.HandleFunc("POST /api/runs", h.startRun)
@@ -41,6 +41,7 @@ type httpAPI struct {
 	eng   *engine.Engine
 	store *engine.Store
 	log   *slog.Logger
+	srv   *Server // admission control and wake-ups
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -58,6 +59,8 @@ func (h *httpAPI) fail(w http.ResponseWriter, err error) {
 		code = http.StatusBadRequest
 	case errors.Is(err, engine.ErrRunExists):
 		code = http.StatusConflict
+	case errors.Is(err, ErrOverloaded):
+		code = http.StatusTooManyRequests
 	default:
 		h.log.Error("http api", "err", err)
 	}
@@ -107,11 +110,18 @@ func (h *httpAPI) startRun(w http.ResponseWriter, r *http.Request) {
 	if len(body.Input) == 0 {
 		body.Input = json.RawMessage("null")
 	}
-	id, err := h.eng.Start(r.Context(), body.WorkflowType, body.Input, engine.StartOptions{TaskQueue: body.TaskQueue})
+	release, err := h.srv.AdmitQueue(r.Context(), body.TaskQueue)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
+	id, err := h.eng.Start(r.Context(), body.WorkflowType, body.Input, engine.StartOptions{TaskQueue: body.TaskQueue})
+	release()
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	h.srv.Publish(r.Context(), id)
 	writeJSON(w, http.StatusCreated, map[string]string{"run_id": id})
 }
 
@@ -132,11 +142,18 @@ func (h *httpAPI) fork(w http.ResponseWriter, r *http.Request) {
 	if out, ok := body["output"]; ok {
 		o.Output = out
 	}
-	id, err := h.store.ForkRun(r.Context(), o)
+	release, err := h.srv.AdmitRun(r.Context(), o.SourceRunID)
 	if err != nil {
 		h.fail(w, err)
 		return
 	}
+	id, err := h.store.ForkRun(r.Context(), o)
+	release()
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	h.srv.Publish(r.Context(), id)
 	writeJSON(w, http.StatusCreated, map[string]string{"run_id": id})
 }
 

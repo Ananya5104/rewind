@@ -26,6 +26,7 @@ const (
 	Rewind_ListRuns_FullMethodName       = "/rewind.v1.Rewind/ListRuns"
 	Rewind_GetHistory_FullMethodName     = "/rewind.v1.Rewind/GetHistory"
 	Rewind_ForkRun_FullMethodName        = "/rewind.v1.Rewind/ForkRun"
+	Rewind_ArchiveRuns_FullMethodName    = "/rewind.v1.Rewind/ArchiveRuns"
 	Rewind_PollTask_FullMethodName       = "/rewind.v1.Rewind/PollTask"
 	Rewind_RecordEvent_FullMethodName    = "/rewind.v1.Rewind/RecordEvent"
 	Rewind_ConsumeSignal_FullMethodName  = "/rewind.v1.Rewind/ConsumeSignal"
@@ -61,6 +62,10 @@ type RewindClient interface {
 	// re-executed); if edit is set, output_json becomes the result of step
 	// command_id; the rest runs live.
 	ForkRun(ctx context.Context, in *ForkRunRequest, opts ...grpc.CallOption) (*ForkRunResponse, error)
+	// ArchiveRuns moves up to batch_size finished runs older than
+	// older_than_seconds (and their events, signals and task rows) to the
+	// archive tables. Archived runs stay readable through GetRun/GetHistory.
+	ArchiveRuns(ctx context.Context, in *ArchiveRunsRequest, opts ...grpc.CallOption) (*ArchiveRunsResponse, error)
 	PollTask(ctx context.Context, in *PollTaskRequest, opts ...grpc.CallOption) (*PollTaskResponse, error)
 	RecordEvent(ctx context.Context, in *RecordEventRequest, opts ...grpc.CallOption) (*RecordEventResponse, error)
 	ConsumeSignal(ctx context.Context, in *ConsumeSignalRequest, opts ...grpc.CallOption) (*ConsumeSignalResponse, error)
@@ -141,6 +146,16 @@ func (c *rewindClient) ForkRun(ctx context.Context, in *ForkRunRequest, opts ...
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ForkRunResponse)
 	err := c.cc.Invoke(ctx, Rewind_ForkRun_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *rewindClient) ArchiveRuns(ctx context.Context, in *ArchiveRunsRequest, opts ...grpc.CallOption) (*ArchiveRunsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ArchiveRunsResponse)
+	err := c.cc.Invoke(ctx, Rewind_ArchiveRuns_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -234,6 +249,10 @@ type RewindServer interface {
 	// re-executed); if edit is set, output_json becomes the result of step
 	// command_id; the rest runs live.
 	ForkRun(context.Context, *ForkRunRequest) (*ForkRunResponse, error)
+	// ArchiveRuns moves up to batch_size finished runs older than
+	// older_than_seconds (and their events, signals and task rows) to the
+	// archive tables. Archived runs stay readable through GetRun/GetHistory.
+	ArchiveRuns(context.Context, *ArchiveRunsRequest) (*ArchiveRunsResponse, error)
 	PollTask(context.Context, *PollTaskRequest) (*PollTaskResponse, error)
 	RecordEvent(context.Context, *RecordEventRequest) (*RecordEventResponse, error)
 	ConsumeSignal(context.Context, *ConsumeSignalRequest) (*ConsumeSignalResponse, error)
@@ -270,6 +289,9 @@ func (UnimplementedRewindServer) GetHistory(context.Context, *GetHistoryRequest)
 }
 func (UnimplementedRewindServer) ForkRun(context.Context, *ForkRunRequest) (*ForkRunResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ForkRun not implemented")
+}
+func (UnimplementedRewindServer) ArchiveRuns(context.Context, *ArchiveRunsRequest) (*ArchiveRunsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ArchiveRuns not implemented")
 }
 func (UnimplementedRewindServer) PollTask(context.Context, *PollTaskRequest) (*PollTaskResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method PollTask not implemented")
@@ -436,6 +458,24 @@ func _Rewind_ForkRun_Handler(srv interface{}, ctx context.Context, dec func(inte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Rewind_ArchiveRuns_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ArchiveRunsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(RewindServer).ArchiveRuns(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Rewind_ArchiveRuns_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(RewindServer).ArchiveRuns(ctx, req.(*ArchiveRunsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Rewind_PollTask_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PollTaskRequest)
 	if err := dec(in); err != nil {
@@ -578,6 +618,10 @@ var Rewind_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ForkRun",
 			Handler:    _Rewind_ForkRun_Handler,
+		},
+		{
+			MethodName: "ArchiveRuns",
+			Handler:    _Rewind_ArchiveRuns_Handler,
 		},
 		{
 			MethodName: "PollTask",

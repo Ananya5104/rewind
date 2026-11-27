@@ -456,6 +456,100 @@ so the e2e test container gets its own `node_modules` volume, reinstalled when
 
 ---
 
+## Step 6 — Scale
+
+Method: measure first (`scripts/diagnose.sh` samples Postgres wait events and
+per-container CPU under load), change one thing, measure again with the same
+script on an otherwise idle machine. Numbers are in docs/steps/step-6.md.
+
+### D-6.1 First bottleneck: NOTIFY from inside every start transaction
+- **Found:** at 300 starts/s, 20–26 of the server's 32 database connections
+  were waiting in `COMMIT` on `Lock: object`. Postgres takes a database-wide
+  lock when committing any transaction that called `pg_notify` and holds it
+  through the WAL flush, so every workflow start (Step 3's trigger) committed
+  one at a time, one fsync each — no group commit. Starts then held pool
+  connections, starving the worker RPCs that finish runs, and throughput fell
+  below what the system handled at lower load (collapse, not a plateau).
+- **Changed:** dropped the trigger. The server wakes its own long polls
+  in-process (exactly one poll per new task — no thundering herd), and sends
+  at most one coalesced `NOTIFY` per queue per 50 ms, outside the hot
+  transactions, for other server replicas.
+- **Alternatives:** keep the trigger but notify only when no one is polling
+  (still per-transaction); polling only (latency or load); an external broker
+  (another moving part).
+- **Trade-off:** a task made runnable by something other than this server's
+  API (e.g. a timer coming due, or a run woken on another replica between
+  flushes) is found by the fallback re-check or the coalesced NOTIFY, up to
+  ~500 ms / ~50 ms later.
+
+### D-6.1b Second bottleneck: the claim query read the whole backlog
+- **Found** (after D-6.1, at 600/s offered): Postgres at 5–7 cores, the claim
+  query the hottest statement. `EXPLAIN ANALYZE` with a 20 000-task backlog:
+  the single query `(pending AND due) OR (running AND lease expired) ORDER BY
+  run_at LIMIT 1 FOR UPDATE SKIP LOCKED` became a BitmapOr over both partial
+  indexes, read all 20 000 rows, and sorted them to return one: 6.4 ms of CPU
+  per claim, growing linearly with the backlog. The further behind the system
+  fell, the more each claim cost: a positive feedback loop.
+- **Changed:** two queries in the claim transaction — expired leases first
+  (`ORDER BY lease_expires_at LIMIT n`), then due pending tasks
+  (`ORDER BY run_at, id LIMIT n`, matching `jobs_pending_idx`). Each is an
+  ordered index scan that stops after n unlocked rows: 0.055 ms at the same
+  backlog (5 buffers instead of 369).
+- **Trade-off:** expired-lease tasks are now preferred over pending ones
+  rather than strictly ordered by `run_at` (they are older anyway). Queue
+  tests (incl. the multi-process lease-overlap audit) re-run 3x.
+
+### D-6.2 Backpressure: admission control on starts, not on workers
+- Reject a start (`RESOURCE_EXHAUSTED`, HTTP 429) when the queue's runnable
+  backlog ≥ `REWIND_MAX_BACKLOG` (default 1000), or when
+  `REWIND_MAX_CONCURRENT_STARTS` (default 8) start transactions are already
+  in flight and no slot frees within 100 ms.
+- **Why at the front door:** work that is already admitted must finish;
+  shedding it mid-run wastes everything done so far. Bounding the backlog
+  bounds the queueing delay of what is accepted, and capping concurrent start
+  transactions keeps database connections for the workers that drain the system.
+- The backlog is a snapshot refreshed every 250 ms (one indexed `count(*)` per
+  queue), so the limit can be overshot by a quarter second of arrivals. Cheap
+  and good enough; an exact count per start would cost a query per start.
+- Per queue: a flooded queue does not block starts on other queues.
+- **Alternative:** unbounded queueing (what Step 4 measured: collapse), or a
+  token bucket on arrival rate (needs a configured capacity, which differs per
+  machine; backlog adapts automatically).
+
+### D-6.3 Event storage partitioned by hash(run_id), 8 partitions
+Every history query is per run, so partition pruning always hits exactly one
+partition; per-partition indexes, heaps and vacuum work are smaller. Range by
+time was rejected because archiving moves whole runs (any age range) rather
+than dropping time slices. Partitioning does not make one Postgres node
+faster at raw inserts; its measured effect is reported in step-6.md as is.
+
+**Measured cost (kept anyway, documented):** three 60 s runs at 400/s each:
+p99 399–483 ms unpartitioned vs 642–668 ms partitioned, same throughput.
+On one node, partitioning makes latency near capacity worse. It is kept
+because partitioned event storage was a stated requirement and it bounds
+per-partition index size and vacuum work as history grows; the cost is listed
+in Known limits. Untested hypothesis for the cause: per-statement partition
+routing and the foreign-key check against `workflow_runs` on every insert;
+`plan_cache_mode` and fewer partitions are what I would try next.
+
+### D-6.4 Archiving moves finished runs to archive tables
+`ArchiveRuns(older_than, batch)` moves finished runs and their events,
+signals and task rows in one transaction per batch (`FOR UPDATE SKIP LOCKED`
+so replicas can share the work), via a data-modifying CTE. The history trigger
+permits `DELETE` only when the transaction sets `rewind.archiving = 'on'`.
+Archived runs remain readable (`GetRun`/`GetHistory` fall back to the archive),
+and forks may outlive an archived source (lineage is no longer a foreign key).
+Triggered by `rewind archive --older-than 24h` or periodically with
+`REWIND_ARCHIVE_AFTER`. Not implemented: exporting archives off Postgres
+(object storage), or deleting them.
+
+### D-6.5 Multiple task queues: already in the design, now tested
+Every task row has a queue; workers poll one queue; starts choose one. Step 6
+adds tests that a worker never receives another queue's tasks and that
+backpressure is per queue, and `loadgen -queue a,b` spreads load over queues.
+
+---
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.
@@ -469,3 +563,6 @@ Real bugs found while building, in the order they were found.
 | B-5 | 3 | The LISTEN/NOTIFY wake-up never worked: notifier logged `unrecognized configuration parameter "pool_max_conns"` every second; long polls still returned work, so nothing visibly failed | The notifier opened its dedicated connection with `pgx.Connect(url)`. The URL carried pool-only parameters (`pool_max_conns`), which plain `pgx.Connect` forwards to Postgres as run-time settings. Worse, `TestPollIsWokenByNotify` passed anyway: each failed reconnect calls `wakeAll()`, which woke the poller | Parse with `pgxpool.ParseConfig` and connect with its `ConnConfig`. The test now also asserts `Notifier.Received() > 0`, so it can only pass via a real notification |
 | B-6 | 4 | **Found by the 15-minute chaos run** (run `20261127-123649`, seed 1795763209260145200): 3599 of 3600 runs completed; `chaos-002878` stayed `running` forever. Ledger: steps s1, s2 executed, then nothing, although the harness had sent its signal | `ConsumeSignal` was not idempotent on retry. Postgres was SIGKILLed and then the server was SIGKILLed right while the worker's `ConsumeSignal` was in flight: the transaction (mark signal consumed + append `SignalReceived`) committed but the reply was lost. The SDK retried; the inbox no longer had an unconsumed signal, so the server said "not found", and the worker parked the run until a signal that would never come. Step 3 had made `RecordEvent` idempotent but missed this RPC | `consumeSignal` first checks whether event `seq` already exists with the caller's lease token and is the `SignalReceived` for that command; if so it returns that delivery. Regression test `TestConsumeSignalRetryIsIdempotent` failed before the fix and passes after. Chaos re-run afterwards (see Step 4 results). The harness now dumps the run, task row, history and signals of any unfinished run before tearing the stack down |
 | B-7 | 4 | (benchmark tooling) First benchmark run: every StartWorkflow failed, and the results file showed 0 throughput with no explanation | Two problems. (1) `loadgen` read `REWIND_ADDRESS`, which the shared server image sets to `localhost:7233` for the CLI, so it dialled itself. (2) `docker compose build` skips services behind a profile, so the `loadgen` image was not rebuilt and a fix didn't take effect. Also `loadgen` did not print its errors | Set `REWIND_ADDRESS: server:7233` on the loadgen service; `scripts/bench.sh` builds with `--profile bench`; loadgen logs the first three start errors. The broken results files were deleted, not published |
+| B-8 | 6 | **Found by the Step 6 load test.** Throughput *fell* as load rose: 200/s sustained, but 300/s offered → 104/s completed, 600/s → 8/s | Every workflow start committed a `pg_notify` (Step 3 trigger). Postgres serialises the commit of notifying transactions behind a database-wide lock held through the WAL flush; `pg_stat_activity` showed 20–26 of 32 server connections waiting on `Lock: object` in `COMMIT`. Starts hogged the pool and starved the worker RPCs that complete runs | Trigger dropped (migration 0006); in-process targeted wake-ups plus one coalesced cross-server NOTIFY per queue per 50 ms (D-6.1). 300/s: p99 38.8 s → 223 ms |
+| B-9 | 6 | **Found by the Step 6 load test** (after B-8): beyond ~350/s, throughput degraded and Postgres CPU hit 5–7 cores | The claim query's `OR` made Postgres scan and sort the entire backlog per claim (6.4 ms at 20 000 pending; O(backlog)) | Split into two index-ordered `LIMIT` scans (D-6.1b): 0.055 ms at the same backlog; sustained capacity 345/s → 400/s, overload plateaus instead of collapsing |
+| B-10 | 6 | (benchmark process) Two Step 6 "before" runs produced garbage numbers | The first ran while I was running Go tests on the same machine; the second overlapped a load-generator container left over from a stopped run, both driving the same compose project | Both result sets were deleted; all published numbers come from runs on an otherwise idle machine, run one at a time, from a clean clone for the "before" commit |

@@ -31,7 +31,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	pb "rewind/gen/rewindv1"
 )
@@ -62,6 +64,7 @@ type Phase struct {
 	TargetRate     float64 `json:"target_rate"`
 	Started        int     `json:"started"`
 	StartErrors    int     `json:"start_errors"`
+	Rejected       int     `json:"rejected"` // RESOURCE_EXHAUSTED: refused by backpressure
 	Measured       int     `json:"measured"` // runs scheduled after warmup
 	Unfinished     int     `json:"unfinished"`
 	Throughput     float64 `json:"throughput_per_sec"` // completions/s during the measured window
@@ -119,8 +122,8 @@ func main() {
 		Workflow: *workflow, Duration: duration.String(), Warmup: warmup.String(), Environment: environment()}
 	for i, r := range rates {
 		p := runPhase(ctx, clients, pool, queues, fmt.Sprintf("p%d-%d", i, time.Now().Unix()), r)
-		log.Printf("rate %6.1f/s: throughput %6.1f/s  p50 %7.1fms  p99 %7.1fms  max %7.1fms  unfinished %d  errors %d  sustained=%v %s",
-			r, p.Throughput, p.P50ms, p.P99ms, p.MaxMs, p.Unfinished, p.StartErrors, p.Sustained, p.SustainedNotes)
+		log.Printf("rate %6.1f/s: throughput %6.1f/s  p50 %7.1fms  p99 %7.1fms  max %7.1fms  unfinished %d  rejected %d  errors %d  sustained=%v %s",
+			r, p.Throughput, p.P50ms, p.P99ms, p.MaxMs, p.Unfinished, p.Rejected, p.StartErrors, p.Sustained, p.SustainedNotes)
 		res.Phases = append(res.Phases, p)
 	}
 	if err := write(res); err != nil {
@@ -133,7 +136,7 @@ func runPhase(ctx context.Context, clients []pb.RewindClient, pool *pgxpool.Pool
 	interval := time.Duration(float64(time.Second) / rate)
 	start := time.Now().Add(200 * time.Millisecond)
 	var wg sync.WaitGroup
-	var errs atomic.Int64
+	var errs, rejected atomic.Int64
 	rpc := make([]time.Duration, n)
 	for i := 0; i < n; i++ {
 		intended := start.Add(time.Duration(i) * interval)
@@ -149,7 +152,9 @@ func runPhase(ctx context.Context, clients []pb.RewindClient, pool *pgxpool.Pool
 				TaskQueue: queues[i%len(queues)],
 			})
 			rpc[i] = time.Since(intended) // from the intended time, like the workflow latency
-			if err != nil {
+			if status.Code(err) == codes.ResourceExhausted {
+				rejected.Add(1)
+			} else if err != nil {
 				if n := errs.Add(1); n <= 3 {
 					log.Printf("start error (%d shown of first 3): %v", n, err)
 				}
@@ -177,7 +182,8 @@ func runPhase(ctx context.Context, clients []pb.RewindClient, pool *pgxpool.Pool
 		log.Fatal(err)
 	}
 	var lat []float64
-	p := Phase{TargetRate: rate, Started: n - int(errs.Load()), StartErrors: int(errs.Load())}
+	p := Phase{TargetRate: rate, Started: n - int(errs.Load()) - int(rejected.Load()),
+		StartErrors: int(errs.Load()), Rejected: int(rejected.Load())}
 	completedInWindow := 0
 	for rows.Next() {
 		var t0 int64
@@ -217,6 +223,9 @@ func runPhase(ctx context.Context, clients []pb.RewindClient, pool *pgxpool.Pool
 	var notes []string
 	if p.Unfinished > 0 {
 		notes = append(notes, fmt.Sprintf("%d runs unfinished after %s drain", p.Unfinished, *drain))
+	}
+	if p.Rejected > 0 {
+		notes = append(notes, fmt.Sprintf("%d starts rejected by backpressure", p.Rejected))
 	}
 	if p.StartErrors > 0 {
 		notes = append(notes, fmt.Sprintf("%d start errors", p.StartErrors))
@@ -287,15 +296,15 @@ func write(r Results) error {
 	fmt.Fprintf(&sb, "Environment: %s, %s CPUs visible, %s RAM, %s workers x %s concurrency. Commit %s.\n\n",
 		r.Environment["cpu"], r.Environment["go_runtime_cpus"], r.Environment["memory"],
 		r.Environment["workers"], r.Environment["worker_concurrency"], r.Commit)
-	fmt.Fprintf(&sb, "| target/s | throughput/s | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | unfinished | sustained |\n")
-	fmt.Fprintf(&sb, "|---:|---:|---:|---:|---:|---:|---:|---:|:--|\n")
+	fmt.Fprintf(&sb, "| target/s | throughput/s | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | unfinished | rejected | sustained |\n")
+	fmt.Fprintf(&sb, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|:--|\n")
 	for _, p := range r.Phases {
 		s := "yes"
 		if !p.Sustained {
 			s = "no — " + p.SustainedNotes
 		}
-		fmt.Fprintf(&sb, "| %.0f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %d | %s |\n",
-			p.TargetRate, p.Throughput, p.P50ms, p.P90ms, p.P99ms, p.P999ms, p.MaxMs, p.Unfinished, s)
+		fmt.Fprintf(&sb, "| %.0f | %.1f | %.1f | %.1f | %.1f | %.1f | %.1f | %d | %d | %s |\n",
+			p.TargetRate, p.Throughput, p.P50ms, p.P90ms, p.P99ms, p.P999ms, p.MaxMs, p.Unfinished, p.Rejected, s)
 	}
 	if err := os.WriteFile(filepath.Join(*outDir, name+".md"), []byte(sb.String()), 0o644); err != nil {
 		return err

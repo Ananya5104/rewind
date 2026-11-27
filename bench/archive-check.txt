@@ -1,0 +1,20 @@
+  workflow_runs 6272 kB
+  workflow_events 18 MB
+  jobs 5384 kB
+  archived_runs 24 kB
+  archived_events 16 kB
+  rows: runs=17813 events=89065 jobs=17813 archived_runs=0
+archived 17813 runs
+archiving took 2647 ms (wall clock, including docker exec)
+after archiving (+ VACUUM; space is reused, not returned to the OS):
+  workflow_runs 2696 kB
+  workflow_events 4672 kB
+  jobs 2040 kB
+  archived_runs 5000 kB
+  archived_events 19 MB
+  rows: runs=0 events=0 jobs=0 archived_runs=17813
+archived run still readable:
+run      p0-1795770606-0000155
+type     bench
+queue    default
+status   completed

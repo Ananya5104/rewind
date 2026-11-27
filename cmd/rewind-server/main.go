@@ -7,16 +7,23 @@
 //	GRPC_ADDR     default ":7233"
 //	HTTP_ADDR     default ":7280" (health check, JSON API for the UI, the UI itself)
 //	UI_DIR        directory with the built debugger UI (optional)
+//	REWIND_MAX_BACKLOG            reject starts on a queue with this many runnable
+//	                              tasks waiting (default 1000; 0 = no limit)
+//	REWIND_MAX_CONCURRENT_STARTS  concurrent start transactions (default 8; 0 = no limit)
+//	REWIND_ARCHIVE_AFTER          archive finished runs older than this duration,
+//	                              checked every minute (e.g. "168h"; unset = never)
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -31,6 +38,43 @@ import (
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
+	}
+	return def
+}
+
+// archiveLoop moves old finished runs to the archive tables every minute.
+func archiveLoop(ctx context.Context, eng *engine.Engine, after time.Duration, log *slog.Logger) {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		total := 0
+		for ctx.Err() == nil {
+			n, err := eng.Store().ArchiveRuns(ctx, after, 1000)
+			if err != nil {
+				log.Warn("archiving failed; will retry", "err", err)
+				break
+			}
+			total += n
+			if n == 0 {
+				break
+			}
+		}
+		if total > 0 {
+			log.Info("archived finished runs", "count", total, "older_than", after)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func envInt(k string, def int) int {
+	if v := os.Getenv(k); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
 	}
 	return def
 }
@@ -75,14 +119,25 @@ func run(log *slog.Logger) error {
 	go notifier.Run(ctx)
 
 	gs := grpc.NewServer()
-	pb.RegisterRewindServer(gs, server.New(eng, notifier, log))
+	srv := server.New(eng, notifier, log)
+	srv.Admission = server.NewAdmission(eng.Store().Pool(), log,
+		envInt("REWIND_MAX_BACKLOG", 1000), envInt("REWIND_MAX_CONCURRENT_STARTS", 8))
+	go srv.Admission.Run(ctx)
+	if v := os.Getenv("REWIND_ARCHIVE_AFTER"); v != "" {
+		after, err := time.ParseDuration(v)
+		if err != nil {
+			return fmt.Errorf("REWIND_ARCHIVE_AFTER: %w", err)
+		}
+		go archiveLoop(ctx, eng, after, log)
+	}
+	pb.RegisterRewindServer(gs, srv)
 	lis, err := net.Listen("tcp", env("GRPC_ADDR", ":7233"))
 	if err != nil {
 		return err
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/", server.HTTPAPI(eng, os.Getenv("UI_DIR"), log))
+	mux.Handle("/", server.HTTPAPI(eng, srv, os.Getenv("UI_DIR"), log))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := eng.Store().Pool().Ping(r.Context()); err != nil {
 			http.Error(w, "database unavailable: "+err.Error(), http.StatusServiceUnavailable)

@@ -1,0 +1,301 @@
+# diagnose rate=600 commit=c8bc0af
+== t=2s
+31 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+rewind-bench-worker-2 cpu=37.77% mem=52.23MiB / 7.596GiB
+rewind-bench-worker-4 cpu=36.38% mem=48.98MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.02% mem=44.89MiB / 7.596GiB
+rewind-bench-worker-3 cpu=31.77% mem=52.19MiB / 7.596GiB
+rewind-bench-server-1 cpu=128.23% mem=20.29MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=188.91% mem=135.6MiB / 7.596GiB
+rewind-bench-loadgen-run-909a91dbd44b cpu=53.98% mem=80.68MiB / 7.596GiB
+== t=4s
+9 | Client | ClientRead | idle | commit
+6 | LWLock | WALWrite | active | commit
+3 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_runs (id, workflow_type, task_queue, input) VALU
+3 | Client | ClientRead | idle in transaction |  INSERT INTO jobs (queue, key, payload, max_attempts, run_at) VALUES (
+1 | - | CPU/none | idle in transaction |  SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'r
+1 | - | CPU/none | active |  INSERT INTO workflow_events (run_id, seq, type, payload) VALUES ($1, 
+1 | - | CPU/none | idle in transaction |  INSERT INTO workflow_runs (id, workflow_type, task_queue, input) VALU
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+rewind-bench-loadgen-run-909a91dbd44b cpu=91.39% mem=90.59MiB / 7.596GiB
+rewind-bench-worker-2 cpu=43.12% mem=123.3MiB / 7.596GiB
+rewind-bench-worker-4 cpu=48.44% mem=121.7MiB / 7.596GiB
+rewind-bench-worker-1 cpu=54.70% mem=130.9MiB / 7.596GiB
+rewind-bench-worker-3 cpu=58.09% mem=132.5MiB / 7.596GiB
+rewind-bench-server-1 cpu=251.94% mem=25.74MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=368.66% mem=145.3MiB / 7.596GiB
+== t=6s
+6 | Client | ClientRead | idle | commit
+5 | Client | ClientRead | idle in transaction | begin
+4 | LWLock | WALWrite | active | commit
+3 | Client | ClientRead | idle in transaction |  SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'r
+3 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+2 | Client | ClientRead | active |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+2 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+2 | - | CPU/none | idle in transaction | begin
+rewind-bench-loadgen-run-909a91dbd44b cpu=71.47% mem=91.03MiB / 7.596GiB
+rewind-bench-worker-2 cpu=52.63% mem=174.9MiB / 7.596GiB
+rewind-bench-worker-4 cpu=49.07% mem=156.5MiB / 7.596GiB
+rewind-bench-worker-1 cpu=50.94% mem=167MiB / 7.596GiB
+rewind-bench-worker-3 cpu=47.58% mem=144.6MiB / 7.596GiB
+rewind-bench-server-1 cpu=226.79% mem=30.58MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=443.85% mem=151.2MiB / 7.596GiB
+== t=8s
+14 | Client | ClientRead | idle | commit
+4 | Client | ClientRead | idle in transaction | begin
+2 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, payload) VALUES ($1, 
+2 | LWLock | BufferContent | active |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+1 | - | CPU/none | idle in transaction | begin
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-loadgen-run-909a91dbd44b cpu=71.94% mem=73.88MiB / 7.596GiB
+rewind-bench-worker-2 cpu=40.39% mem=180.8MiB / 7.596GiB
+rewind-bench-worker-4 cpu=33.91% mem=169.7MiB / 7.596GiB
+rewind-bench-worker-1 cpu=35.83% mem=191.2MiB / 7.596GiB
+rewind-bench-worker-3 cpu=33.85% mem=182.2MiB / 7.596GiB
+rewind-bench-server-1 cpu=232.67% mem=31.3MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=481.76% mem=158.6MiB / 7.596GiB
+== t=10s
+10 | LWLock | WALWrite | active | commit
+6 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+3 | Client | ClientRead | idle in transaction | begin
+2 | Client | ClientRead | idle |  SELECT seq, type, command_id, coalesce(name, ''), payload, lease_toke
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+1 | Client | ClientRead | active |  INSERT INTO workflow_runs (id, workflow_type, task_queue, input) VALU
+1 | Client | ClientRead | idle | commit
+rewind-bench-loadgen-run-909a91dbd44b cpu=58.88% mem=66.27MiB / 7.596GiB
+rewind-bench-worker-2 cpu=35.25% mem=198.8MiB / 7.596GiB
+rewind-bench-worker-4 cpu=34.25% mem=186.3MiB / 7.596GiB
+rewind-bench-worker-1 cpu=34.93% mem=203.9MiB / 7.596GiB
+rewind-bench-worker-3 cpu=34.58% mem=183.9MiB / 7.596GiB
+rewind-bench-server-1 cpu=204.40% mem=29.28MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=531.71% mem=162.7MiB / 7.596GiB
+== t=12s
+21 | LWLock | WALWrite | active | commit
+2 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+2 | Client | ClientRead | idle in transaction | begin
+2 | Client | ClientRead | idle in transaction |  SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'r
+1 | IO | WalSync | active | commit
+1 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, payload) VALUES ($1, 
+1 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_runs (id, workflow_type, task_queue, input) VALU
+1 | Client | ClientRead | idle | commit
+rewind-bench-loadgen-run-909a91dbd44b cpu=68.20% mem=59.84MiB / 7.596GiB
+rewind-bench-worker-2 cpu=30.50% mem=198.8MiB / 7.596GiB
+rewind-bench-worker-4 cpu=30.70% mem=207.1MiB / 7.596GiB
+rewind-bench-worker-1 cpu=35.31% mem=215.4MiB / 7.596GiB
+rewind-bench-worker-3 cpu=29.71% mem=189.4MiB / 7.596GiB
+rewind-bench-server-1 cpu=203.91% mem=30.61MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=560.18% mem=165.5MiB / 7.596GiB
+== t=14s
+14 | Client | ClientRead | idle | commit
+4 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+3 | Client | ClientRead | idle |  SELECT seq, type, command_id, coalesce(name, ''), payload, lease_toke
+3 | Client | ClientRead | idle in transaction |  INSERT INTO jobs (queue, key, payload, max_attempts, run_at) VALUES (
+2 | Client | ClientRead | idle in transaction |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+2 | Client | ClientRead | idle in transaction |  UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4,
+1 | LWLock | WALWrite | active | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+rewind-bench-loadgen-run-909a91dbd44b cpu=59.13% mem=42.48MiB / 7.596GiB
+rewind-bench-worker-2 cpu=39.80% mem=206.3MiB / 7.596GiB
+rewind-bench-worker-4 cpu=39.88% mem=218.8MiB / 7.596GiB
+rewind-bench-worker-1 cpu=27.90% mem=216.5MiB / 7.596GiB
+rewind-bench-worker-3 cpu=39.79% mem=215.2MiB / 7.596GiB
+rewind-bench-server-1 cpu=177.63% mem=31.57MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=627.58% mem=175.5MiB / 7.596GiB
+== t=16s
+11 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+6 | Client | ClientRead | idle | commit
+5 | Client | ClientRead | idle in transaction | begin
+2 | Client | ClientRead | idle in transaction |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+2 | Client | ClientRead | idle |  SELECT seq, type, command_id, coalesce(name, ''), payload, lease_toke
+1 | Client | ClientRead | idle | SELECT count(*) FROM workflow_runs WHERE id LIKE $1 AND status = 'runn
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+1 | Client | ClientRead | idle in transaction |  UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_ow
+rewind-bench-loadgen-run-909a91dbd44b cpu=0.13% mem=41.07MiB / 7.596GiB
+rewind-bench-worker-2 cpu=34.98% mem=207.4MiB / 7.596GiB
+rewind-bench-worker-4 cpu=36.23% mem=220.6MiB / 7.596GiB
+rewind-bench-worker-1 cpu=41.31% mem=217.7MiB / 7.596GiB
+rewind-bench-worker-3 cpu=38.51% mem=215.9MiB / 7.596GiB
+rewind-bench-server-1 cpu=153.23% mem=29.26MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=722.68% mem=184.5MiB / 7.596GiB
+== t=18s
+8 | Client | ClientRead | idle | commit
+5 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+5 | LWLock | WALWrite | active | commit
+4 | Client | ClientRead | idle in transaction | begin
+3 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+1 | Client | ClientRead | idle | SELECT count(*) FROM workflow_runs WHERE id LIKE $1 AND status = 'runn
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+1 | Client | ClientRead | idle in transaction |  UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4,
+rewind-bench-loadgen-run-909a91dbd44b cpu=0.93% mem=41.54MiB / 7.596GiB
+rewind-bench-worker-2 cpu=33.34% mem=216.3MiB / 7.596GiB
+rewind-bench-worker-4 cpu=32.91% mem=220.6MiB / 7.596GiB
+rewind-bench-worker-1 cpu=33.94% mem=219.8MiB / 7.596GiB
+rewind-bench-worker-3 cpu=31.72% mem=216.2MiB / 7.596GiB
+rewind-bench-server-1 cpu=156.07% mem=29.24MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=733.79% mem=181.7MiB / 7.596GiB
+== t=20s
+16 | LWLock | WALWrite | active | commit
+4 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+3 | Client | ClientRead | idle | commit
+3 | - | CPU/none | active | commit
+3 | Client | ClientRead | active | commit
+2 | Client | ClientRead | idle in transaction |  UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_ow
+1 | Client | ClientRead | idle | SELECT count(*) FROM workflow_runs WHERE id LIKE $1 AND status = 'runn
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-loadgen-run-909a91dbd44b cpu=0.21% mem=41.32MiB / 7.596GiB
+rewind-bench-worker-2 cpu=32.72% mem=217MiB / 7.596GiB
+rewind-bench-worker-4 cpu=31.54% mem=226.2MiB / 7.596GiB
+rewind-bench-worker-1 cpu=39.91% mem=219.9MiB / 7.596GiB
+rewind-bench-worker-3 cpu=31.69% mem=217MiB / 7.596GiB
+rewind-bench-server-1 cpu=147.63% mem=29.87MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=673.92% mem=184MiB / 7.596GiB
+== t=22s
+19 | LWLock | WALWrite | active | commit
+7 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT count(*) FROM workflow_runs WHERE id LIKE $1 AND status = 'runn
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+1 | Client | ClientRead | idle in transaction | begin
+1 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+rewind-bench-loadgen-run-909a91dbd44b cpu=0.17% mem=41.32MiB / 7.596GiB
+rewind-bench-worker-2 cpu=39.41% mem=216.7MiB / 7.596GiB
+rewind-bench-worker-4 cpu=39.55% mem=227MiB / 7.596GiB
+rewind-bench-worker-1 cpu=33.33% mem=220.8MiB / 7.596GiB
+rewind-bench-worker-3 cpu=38.36% mem=216.3MiB / 7.596GiB
+rewind-bench-server-1 cpu=162.22% mem=29.01MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=668.82% mem=185.7MiB / 7.596GiB
+== t=24s
+13 | LWLock | WALWrite | active | commit
+9 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+4 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+2 | Client | ClientRead | idle in transaction | begin
+1 | Client | ClientRead | idle in transaction |  UPDATE jobs SET status = 'done', lease_owner = NULL, lease_expires_at
+1 | Client | ClientRead | idle in transaction |  UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_ow
+1 | Client | ClientRead | idle in transaction |  UPDATE workflow_runs SET status = $2, result = $3, error = nullif($4,
+1 | IO | WalSync | active | commit
+rewind-bench-loadgen-run-909a91dbd44b cpu=10.36% mem=43.79MiB / 7.596GiB
+rewind-bench-worker-2 cpu=37.83% mem=214.9MiB / 7.596GiB
+rewind-bench-worker-4 cpu=44.11% mem=227MiB / 7.596GiB
+rewind-bench-worker-1 cpu=42.83% mem=218.1MiB / 7.596GiB
+rewind-bench-worker-3 cpu=46.24% mem=217MiB / 7.596GiB
+rewind-bench-server-1 cpu=183.96% mem=28.89MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=661.10% mem=204.3MiB / 7.596GiB
+== t=26s
+12 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+4 | Client | ClientRead | idle | commit
+4 | LWLock | WALWrite | active | commit
+2 | Client | ClientRead | idle |  SELECT seq, type, command_id, coalesce(name, ''), payload, lease_toke
+2 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+2 | Client | ClientRead | idle in transaction |  SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'r
+2 | Client | ClientRead | idle in transaction |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+1 | IO | WalSync | active | commit
+rewind-bench-worker-2 cpu=36.85% mem=215.7MiB / 7.596GiB
+rewind-bench-worker-4 cpu=37.92% mem=223.5MiB / 7.596GiB
+rewind-bench-worker-1 cpu=38.58% mem=218.6MiB / 7.596GiB
+rewind-bench-worker-3 cpu=37.74% mem=216.8MiB / 7.596GiB
+rewind-bench-server-1 cpu=191.68% mem=27.44MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=642.75% mem=204.2MiB / 7.596GiB
+== t=28s
+12 | LWLock | WALWrite | active | commit
+6 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+4 | Client | ClientRead | idle | commit
+2 | Client | ClientRead | idle |  SELECT seq, type, command_id, coalesce(name, ''), payload, lease_toke
+2 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle in transaction | begin
+1 | Client | ClientRead | idle in transaction |  SELECT 1 FROM jobs WHERE id = $1 AND lease_token = $2 AND status = 'r
+1 | Client | ClientRead | idle in transaction |  UPDATE jobs SET status = 'done', lease_owner = NULL, lease_expires_at
+rewind-bench-worker-2 cpu=36.63% mem=215.1MiB / 7.596GiB
+rewind-bench-worker-4 cpu=34.66% mem=223.5MiB / 7.596GiB
+rewind-bench-worker-1 cpu=37.82% mem=218.9MiB / 7.596GiB
+rewind-bench-worker-3 cpu=37.04% mem=217MiB / 7.596GiB
+rewind-bench-server-1 cpu=172.96% mem=27.26MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=666.00% mem=219.7MiB / 7.596GiB
+== t=30s
+13 | LWLock | WALWrite | active | commit
+10 | Client | ClientRead | idle | commit
+2 | Client | ClientRead | idle in transaction | begin
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+1 | - | CPU/none | active |  SELECT id, status, attempts, max_attempts FROM jobs WHERE queue = $1 
+1 | Client | ClientRead | idle in transaction |  INSERT INTO workflow_events (run_id, seq, type, command_id, name, pay
+rewind-bench-worker-2 cpu=55.68% mem=216.1MiB / 7.596GiB
+rewind-bench-worker-4 cpu=51.18% mem=223.7MiB / 7.596GiB
+rewind-bench-worker-1 cpu=57.29% mem=219MiB / 7.596GiB
+rewind-bench-worker-3 cpu=56.31% mem=217.1MiB / 7.596GiB
+rewind-bench-server-1 cpu=266.82% mem=27.45MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=420.24% mem=209.9MiB / 7.596GiB
+== t=32s
+31 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-worker-2 cpu=0.02% mem=214.1MiB / 7.596GiB
+rewind-bench-worker-4 cpu=0.01% mem=222.2MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.01% mem=218.2MiB / 7.596GiB
+rewind-bench-worker-3 cpu=0.00% mem=216.7MiB / 7.596GiB
+rewind-bench-server-1 cpu=28.36% mem=26.39MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=42.84% mem=210MiB / 7.596GiB
+== t=34s
+32 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-worker-2 cpu=0.00% mem=214.1MiB / 7.596GiB
+rewind-bench-worker-4 cpu=0.00% mem=222.2MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.00% mem=218.2MiB / 7.596GiB
+rewind-bench-worker-3 cpu=0.00% mem=216.7MiB / 7.596GiB
+rewind-bench-server-1 cpu=31.29% mem=25.96MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=49.60% mem=210.4MiB / 7.596GiB
+== t=36s
+31 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-worker-2 cpu=0.00% mem=214.6MiB / 7.596GiB
+rewind-bench-worker-4 cpu=0.00% mem=222.4MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.10% mem=218MiB / 7.596GiB
+rewind-bench-worker-3 cpu=0.00% mem=216.2MiB / 7.596GiB
+rewind-bench-server-1 cpu=27.20% mem=26.46MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=40.83% mem=210.6MiB / 7.596GiB
+== t=38s
+31 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT id, workflow_type, task_queue, input, status, result, coalesce(
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-worker-2 cpu=0.00% mem=214.3MiB / 7.596GiB
+rewind-bench-worker-4 cpu=0.00% mem=222.4MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.00% mem=217.8MiB / 7.596GiB
+rewind-bench-worker-3 cpu=0.03% mem=216.2MiB / 7.596GiB
+rewind-bench-server-1 cpu=23.18% mem=26.68MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=40.77% mem=210MiB / 7.596GiB
+== t=40s
+32 | Client | ClientRead | idle | commit
+1 | Client | ClientRead | idle | LISTEN rewind_tasks
+1 | Client | ClientRead | idle | SELECT pg_notify('rewind_tasks', $1)
+rewind-bench-worker-2 cpu=0.00% mem=214.1MiB / 7.596GiB
+rewind-bench-worker-4 cpu=0.00% mem=223.2MiB / 7.596GiB
+rewind-bench-worker-1 cpu=0.00% mem=217.3MiB / 7.596GiB
+rewind-bench-worker-3 cpu=0.00% mem=216MiB / 7.596GiB
+rewind-bench-server-1 cpu=28.31% mem=26.35MiB / 7.596GiB
+rewind-bench-postgres-1 cpu=42.80% mem=210.4MiB / 7.596GiB
+ Container rewind-bench-postgres-1 Running 
+ Container rewind-bench-server-1 Running 
+ Container rewind-bench-postgres-1 Waiting 
+ Container rewind-bench-postgres-1 Healthy 
+ Container rewind-bench-loadgen-run-909a91dbd44b Creating 
+ Container rewind-bench-loadgen-run-909a91dbd44b Created 
+2026/11/27 08:39:02 rate  600.0/s: throughput  221.6/s  p50 25514.6ms  p99 41390.8ms  max 41549.5ms  unfinished 6606  rejected 0  errors 0  sustained=false 6606 runs unfinished after 30s drain; throughput below 95% of target
+# Benchmark 20261127-083902 
+
+Workflow `bench` (3 trivial steps), 40s per rate (first 5s excluded), open-loop arrivals; latency = completion (DB clock) minus intended start time.
+
+Environment: 12th Gen Intel(R) Core(TM) i7-1255U, 12 CPUs visible, 7965452 kB RAM, 4 workers x 32 concurrency. Commit c8bc0af.
+
+| target/s | throughput/s | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | unfinished | rejected | sustained |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|:--|
+| 600 | 221.6 | 25514.6 | 38816.8 | 41390.8 | 41542.2 | 41549.5 | 6606 | 0 | no — 6606 runs unfinished after 30s drain; throughput below 95% of target |

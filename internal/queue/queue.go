@@ -130,35 +130,52 @@ func (q *Queue) Claim(ctx context.Context, queue, owner string, lease time.Durat
 	// Lock candidate rows. SKIP LOCKED makes concurrent claimers pass over rows
 	// another transaction has locked instead of blocking on them; those rows
 	// are being claimed (or completed) by someone else right now.
-	rows, err := tx.Query(ctx, `
+	//
+	// Two separate queries, each an ordered index scan that stops after
+	// `limit` unlocked rows: first jobs whose lease expired (their worker
+	// died), then due pending jobs. An earlier version used one query with
+	// "(pending AND due) OR (running AND expired)"; Postgres planned it as a
+	// bitmap scan of BOTH sets plus a sort, so every claim read the whole
+	// backlog — the second bottleneck in docs/steps/step-6.md.
+	var claimIDs, deadIDs []int64
+	scan := func(sql string, n int) error {
+		rows, err := tx.Query(ctx, sql, queue, n)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var status string
+			var attempts, maxAttempts int
+			if err := rows.Scan(&id, &status, &attempts, &maxAttempts); err != nil {
+				return err
+			}
+			if status == "running" && attempts >= maxAttempts {
+				deadIDs = append(deadIDs, id)
+			} else {
+				claimIDs = append(claimIDs, id)
+			}
+		}
+		return rows.Err()
+	}
+	if err := scan(`
 		SELECT id, status, attempts, max_attempts FROM jobs
-		WHERE queue = $1
-		  AND ((status = 'pending' AND run_at <= now())
-		    OR (status = 'running' AND lease_expires_at <= now()))
-		ORDER BY run_at, id
+		WHERE queue = $1 AND status = 'running' AND lease_expires_at <= now()
+		ORDER BY lease_expires_at
 		LIMIT $2
-		FOR UPDATE SKIP LOCKED`, queue, limit)
-	if err != nil {
+		FOR UPDATE SKIP LOCKED`, limit); err != nil {
 		return nil, err
 	}
-	var claimIDs, deadIDs []int64
-	for rows.Next() {
-		var id int64
-		var status string
-		var attempts, maxAttempts int
-		if err := rows.Scan(&id, &status, &attempts, &maxAttempts); err != nil {
-			rows.Close()
+	if remaining := limit - len(claimIDs) - len(deadIDs); remaining > 0 {
+		if err := scan(`
+			SELECT id, status, attempts, max_attempts FROM jobs
+			WHERE queue = $1 AND status = 'pending' AND run_at <= now()
+			ORDER BY run_at, id
+			LIMIT $2
+			FOR UPDATE SKIP LOCKED`, remaining); err != nil {
 			return nil, err
 		}
-		if status == "running" && attempts >= maxAttempts {
-			deadIDs = append(deadIDs, id)
-		} else {
-			claimIDs = append(claimIDs, id)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 
 	if len(deadIDs) > 0 {

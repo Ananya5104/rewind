@@ -32,6 +32,7 @@ const usage = `usage:
   rewind signal <run-id> <name> [payload-json]
   rewind cancel <run-id> [reason]
   rewind fork <run-id> --at <command> [--output json]
+  rewind archive --older-than 24h [--batch 1000]
   rewind health
 flags common to all commands: --addr host:port (default $REWIND_ADDRESS or localhost:7233)`
 
@@ -76,6 +77,8 @@ func run(args []string) error {
 	typeF := fs.String("type", "", "filter by workflow type")
 	limit := fs.Int("limit", 20, "max runs")
 	at := fs.Int("at", -1, "fork: command position to rewind to")
+	olderThan := fs.Duration("older-than", 24*time.Hour, "archive: finished runs older than this")
+	batch := fs.Int("batch", 1000, "archive: runs per transaction")
 	output := fs.String("output", "", "fork: edited result for that step (JSON); omit to re-run it")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -121,6 +124,20 @@ func run(args []string) error {
 		if *wait {
 			return waitRun(c, resp.RunId)
 		}
+	case "archive":
+		total := 0
+		for {
+			resp, err := c.ArchiveRuns(ctx, &pb.ArchiveRunsRequest{
+				OlderThanSeconds: int64(olderThan.Seconds()), BatchSize: int32(*batch)})
+			if err != nil {
+				return err
+			}
+			total += int(resp.Archived)
+			if resp.Archived == 0 {
+				break
+			}
+		}
+		fmt.Printf("archived %d runs\n", total)
 	case "health":
 		// Used as the container healthcheck: succeeds when the API answers.
 		_, err := c.ListRuns(ctx, &pb.ListRunsRequest{Limit: 1})

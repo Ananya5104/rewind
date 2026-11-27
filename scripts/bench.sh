@@ -7,7 +7,8 @@
 #   BENCH_WORKERS=8 ./scripts/bench.sh -label 8workers   # stack knobs via env
 #
 # Stack knobs: BENCH_WORKERS (default 4), BENCH_WORKER_CONCURRENCY (32),
-# BENCH_POOL (server DB pool size, 32).
+# BENCH_POOL (server DB pool size, 32), BENCH_MAX_BACKLOG (1000; 0 = off),
+# BENCH_MAX_STARTS (concurrent start transactions, 8; 0 = off).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"

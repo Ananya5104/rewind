@@ -494,4 +494,3 @@ func (h *harness) writeReport(stamp string, rep check.Report, settled time.Durat
 	}
 	return nil
 }
-

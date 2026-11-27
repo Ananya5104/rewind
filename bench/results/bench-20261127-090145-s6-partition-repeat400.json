@@ -1,0 +1,66 @@
+{
+  "label": "s6-partition-repeat400",
+  "when": "2026-11-27T08:58:42Z",
+  "commit": "c8bc0af",
+  "workflow": "bench",
+  "duration_per_rate": "1m0s",
+  "warmup": "10s",
+  "environment": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+    "go_runtime_cpus": "12",
+    "kernel": "Linux version 6.18.58.1-microsoft-standard-WSL2 (root@6869314ecc53) (gcc (GCC) 13.2.0, GNU ld (GNU Binutils) 2.41) #1 SMP PREEMPT_DYNAMIC Tue Oct 27 00:24:11 UTC 2026",
+    "memory": "7965452 kB",
+    "worker_concurrency": "32",
+    "workers": "4"
+  },
+  "phases": [
+    {
+      "target_rate": 400,
+      "started": 24000,
+      "start_errors": 0,
+      "rejected": 0,
+      "measured": 20000,
+      "unfinished": 0,
+      "throughput_per_sec": 403.56,
+      "p50_ms": 86.1,
+      "p90_ms": 385.6,
+      "p99_ms": 648.4,
+      "p999_ms": 679.3,
+      "max_ms": 695.565,
+      "start_rpc_p99_ms": 91.1,
+      "sustained": true
+    },
+    {
+      "target_rate": 400,
+      "started": 24000,
+      "start_errors": 0,
+      "rejected": 0,
+      "measured": 20000,
+      "unfinished": 0,
+      "throughput_per_sec": 394.98,
+      "p50_ms": 116.5,
+      "p90_ms": 369.2,
+      "p99_ms": 641.6,
+      "p999_ms": 690.1,
+      "max_ms": 722.956,
+      "start_rpc_p99_ms": 71.7,
+      "sustained": true
+    },
+    {
+      "target_rate": 400,
+      "started": 24000,
+      "start_errors": 0,
+      "rejected": 0,
+      "measured": 20000,
+      "unfinished": 0,
+      "throughput_per_sec": 400.08,
+      "p50_ms": 116.1,
+      "p90_ms": 417.6,
+      "p99_ms": 667.8,
+      "p999_ms": 742,
+      "max_ms": 780.86,
+      "start_rpc_p99_ms": 87.8,
+      "sustained": true
+    }
+  ]
+}
