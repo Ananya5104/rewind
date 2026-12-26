@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { align, commands, forkStats, llmSummary, type EventInfo } from './model.ts';
+import { align, commands, correctedConversion, forkStats, llmSummary, statusCounts, type EventInfo, type RunInfo } from './model.ts';
 
 const t = '2026-01-01T00:00:00Z';
 const ev = (seq: number, type: string, cmd: number, name: string, payload: unknown, extra: Partial<EventInfo> = {}): EventInfo =>
@@ -77,5 +77,28 @@ describe('llmSummary', () => {
     expect(llmSummary(llm(1, 'hi', 'get_weather'))).toMatchObject({
       text: 'hi', toolCalls: [{ name: 'get_weather', input: { x: 1 } }], stop: 'tool_use', model: 'mock-llm',
     });
+  });
+});
+
+describe('correctedConversion', () => {
+  const step = (name: string, output: unknown) => commands([
+    { seq: 1, type: 'StepCompleted', command_id: 3, name, payload: { output }, created_at: '' },
+  ])[0];
+
+  it('fixes a conversion that divided by the rate', () => {
+    const c = step('tool-2.0-convert_currency', { amount: 100, from: 'USD', to: 'EUR', rate: 0.92, converted: 108.7 });
+    expect(correctedConversion(c)).toEqual({ amount: 100, from: 'USD', to: 'EUR', rate: 0.92, converted: 92 });
+  });
+  it('leaves a correct conversion and other tools alone', () => {
+    expect(correctedConversion(step('tool-2.0-convert_currency', { amount: 100, rate: 0.92, converted: 92 }))).toBeNull();
+    expect(correctedConversion(step('tool-1.0-get_weather', { amount: 1, rate: 2, converted: 3 }))).toBeNull();
+    expect(correctedConversion(step('tool-2.0-convert_currency', { error: 'unsupported currency pair' }))).toBeNull();
+  });
+});
+
+describe('statusCounts', () => {
+  it('counts each status', () => {
+    const r = (status: RunInfo['status']) => ({ status }) as RunInfo;
+    expect(statusCounts([r('failed'), r('running'), r('failed')])).toEqual({ running: 1, completed: 0, failed: 2, cancelled: 0 });
   });
 });

@@ -550,6 +550,34 @@ backpressure is per queue, and `loadgen -queue a,b` spreads load over queues.
 
 ---
 
+## After Step 7 — A UI for other people
+
+### D-8.1 One UI with two entry points, not two apps
+
+The debugger became the control panel (filters, start any workflow, signal,
+cancel, archive) and gained a "Try the agent" page aimed at people who have
+never heard of durable execution. Both are routes in the same Vite app and use
+the same JSON API, so the playground's "change result" is the same fork call
+as the debugger's "Edit output & replay". The playground hides the event
+model: a run is shown as a conversation, and only tool calls and
+tool-choosing LLM calls appear as steps.
+
+### D-8.2 Public demo mode is a guard in front of the HTTP API, not auth
+
+A public demo needs to be open (no sign-up) but not abusable. `PublicConfig`
+wraps the HTTP mux: an allowlist of workflow types and the default queue for
+starts, a per-IP token bucket on writes, a 16 KiB body cap, and archiving
+refused. It deliberately does not add accounts. The real protection is the
+deployment (`docker-compose.demo.yml`): the worker is pinned to the mock LLM
+so a visitor can't cause spend, and gRPC (unguarded) and Postgres are not
+published. Rejected: an admin token for the dashboard. It's easy to add, but
+it would have to be stored in the browser, and a demo whose dashboard is
+read-only for strangers would hide the main feature (forking). The trade-off
+is written down in the README: every visitor sees every run.
+
+`X-Forwarded-For` is honoured only with `REWIND_TRUST_PROXY=1`. Otherwise a
+client could rotate the header to dodge the rate limit.
+
 ## Bug log
 
 Real bugs found while building, in the order they were found.

@@ -15,6 +15,9 @@ export interface RunInfo {
   completed_at?: string;
   forked_from?: string;
   forked_at_command?: number;
+  cancel_requested?: boolean;
+  cancel_reason?: string;
+  archived?: boolean;
 }
 
 export interface EventInfo {
@@ -188,4 +191,40 @@ export function shortId(id: string): string {
 export function durationMs(from?: string, to?: string): number | null {
   if (!from || !to) return null;
   return new Date(to).getTime() - new Date(from).getTime();
+}
+
+/** Starting points for the "New run" dialog: the example worker's workflows. */
+export const WORKFLOW_TEMPLATES: { type: string; description: string; input: unknown }[] = [
+  {
+    type: 'agent',
+    description: 'Tool-using AI agent: every LLM call and tool call is a durable step.',
+    input: { question: "What's the weather in Paris, and how much is 100 USD in EUR?" },
+  },
+  {
+    type: 'greet',
+    description: 'Two steps around a 3-second durable timer.',
+    input: { name: 'Ada' },
+  },
+];
+
+/** Counts runs by status. */
+export function statusCounts(runs: RunInfo[]): Record<RunInfo['status'], number> {
+  const out = { running: 0, completed: 0, failed: 0, cancelled: 0 };
+  for (const r of runs) out[r.status]++;
+  return out;
+}
+
+/**
+ * For a convert_currency tool step, the output with the conversion done
+ * correctly (amount x rate), or null if the step is not a conversion or is
+ * already right. The sample worker's converter divides by the rate (a planted
+ * bug, FX_BUG) so the playground can offer a one-click fix.
+ */
+export function correctedConversion(cmd: Command): Record<string, unknown> | null {
+  if (cmd.kind !== 'step' || !cmd.name.endsWith('-convert_currency')) return null;
+  const o = cmd.output as { amount?: number; rate?: number; converted?: number } | null;
+  if (!o || typeof o.amount !== 'number' || typeof o.rate !== 'number' || typeof o.converted !== 'number') return null;
+  const right = Number((o.amount * o.rate).toFixed(2));
+  if (Math.abs(right - o.converted) < 0.005) return null;
+  return { ...o, converted: right };
 }

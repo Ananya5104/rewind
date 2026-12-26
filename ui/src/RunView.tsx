@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from './api.ts';
-import { CommandCard, go, JsonView, StatusPill, usePoll } from './components.tsx';
+import { CommandCard, EditDialog, go, JsonView, Modal, parseJSON, StatusPill, usePoll } from './components.tsx';
 import { commands, durationMs, forkStats, shortId, type Command, type EventInfo, type RunInfo } from './model.ts';
 
 /**
@@ -13,11 +13,13 @@ export function RunView({ id }: { id: string }) {
   const [err, setErr] = useState('');
   const [cursor, setCursor] = useState<number | null>(null);
   const [editing, setEditing] = useState<Command | null>(null);
+  const [dialog, setDialog] = useState<'signal' | 'cancel' | null>(null);
+  const [tick, setTick] = useState(0); // bumped after an action to refetch now
 
   const running = data?.run.status === 'running';
   usePoll(() => {
     api.getRun(id).then(setData, (e) => setErr(String(e.message ?? e)));
-  }, 1000, running || !data, [id]);
+  }, 1000, running || !data, [id, tick]);
 
   if (err) return <div className="error-box">{err}</div>;
   if (!data) return <div className="muted pad">loading…</div>;
@@ -29,14 +31,12 @@ export function RunView({ id }: { id: string }) {
   const result = run.result as { answer?: string } | undefined;
 
   const replay = async (cmd: Command, output?: { value: unknown }) => {
-    try {
-      const newId = await api.fork(run.id, cmd.id, output);
-      setEditing(null);
-      go('runs', newId);
-    } catch (e: any) {
-      alert(`Fork failed: ${e.message}`);
-    }
+    const newId = await api.fork(run.id, cmd.id, output);
+    setEditing(null);
+    go('runs', newId);
   };
+  const replayNow = (cmd: Command) => replay(cmd).catch((e) => alert(`Fork failed: ${e.message}`));
+  const done = () => { setDialog(null); setTick((t) => t + 1); };
 
   return (
     <div className="run-view">
@@ -54,6 +54,17 @@ export function RunView({ id }: { id: string }) {
               </span>
             )}
           </div>
+          {run.cancel_requested && running && (
+            <div className="notice">Cancellation requested{run.cancel_reason ? `: ${run.cancel_reason}` : ''}. The run stops at its next step boundary.</div>
+          )}
+          {run.archived && <div className="notice">Archived: this run is read-only.</div>}
+        </div>
+        <div className="run-actions">
+          {running && !run.archived && <>
+            <button onClick={() => setDialog('signal')}>Send signal</button>
+            <button className="danger" disabled={run.cancel_requested} onClick={() => setDialog('cancel')}>Cancel run</button>
+          </>}
+          {run.workflow_type === 'agent' && <a className="button" href={`#/try/${run.id}`}>Open in playground</a>}
         </div>
       </div>
 
@@ -93,7 +104,7 @@ export function RunView({ id }: { id: string }) {
             actions={c.id === pos && cursor !== null && c.kind === 'step' ? (
               <>
                 <span className="muted">Time-travel from #{c.id}:</span>
-                <button onClick={() => replay(c)} title="Fork: reuse #0..#{c.id - 1}, run this step again">Replay from here</button>
+                <button onClick={() => replayNow(c)} title="Fork: reuse #0..#{c.id - 1}, run this step again">Replay from here</button>
                 <button className="primary" onClick={() => setEditing(c)}>Edit output &amp; replay</button>
               </>
             ) : undefined}
@@ -103,34 +114,54 @@ export function RunView({ id }: { id: string }) {
       </div>
 
       {editing && <EditDialog cmd={editing} onCancel={() => setEditing(null)} onSave={(v) => replay(editing, { value: v })} />}
+      {dialog === 'signal' && <SignalDialog runId={run.id} onClose={() => setDialog(null)} onDone={done} />}
+      {dialog === 'cancel' && <CancelDialog runId={run.id} onClose={() => setDialog(null)} onDone={done} />}
     </div>
   );
 }
 
-function EditDialog(props: { cmd: Command; onCancel: () => void; onSave: (v: unknown) => void }) {
-  const [text, setText] = useState(JSON.stringify(props.cmd.output, null, 2));
-  let parsed: unknown;
-  let error = '';
-  try {
-    parsed = JSON.parse(text);
-  } catch (e: any) {
-    error = e.message;
-  }
+function SignalDialog(props: { runId: string; onClose: () => void; onDone: () => void }) {
+  const [name, setName] = useState('');
+  const [text, setText] = useState('null');
+  const [err, setErr] = useState('');
+  const parsed = parseJSON(text);
+  const send = () => api.signal(props.runId, name.trim(), parsed.value).then(props.onDone, (e) => setErr(e.message));
   return (
-    <div className="modal-bg" onClick={props.onCancel}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h3>Edit output of #{props.cmd.id} <span className="mono">{props.cmd.name}</span></h3>
-        <p className="muted">
-          A new run will be forked: commands #0–#{props.cmd.id - 1} are reused from this run (no LLM or tool calls are repeated),
-          this step returns the value below, and everything after it runs live.
-        </p>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="edited output JSON" />
-        {error && <div className="error-box">invalid JSON: {error}</div>}
-        <div className="modal-actions">
-          <button onClick={props.onCancel}>Cancel</button>
-          <button className="primary" disabled={!!error} onClick={() => props.onSave(parsed)}>Fork &amp; replay</button>
-        </div>
+    <Modal title="Send signal" onClose={props.onClose}>
+      <p className="muted">
+        The signal goes into the run's inbox. It enters history when the workflow next calls
+        <code> waitForSignal(name)</code> with this name.
+      </p>
+      <label className="field">Name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="approve" autoFocus /></label>
+      <label className="field">Payload (JSON)
+        <textarea className="short" value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} />
+      </label>
+      {parsed.error && <div className="error-box">invalid JSON: {parsed.error}</div>}
+      {err && <div className="error-box">{err}</div>}
+      <div className="modal-actions">
+        <button onClick={props.onClose}>Close</button>
+        <button className="primary" disabled={!name.trim() || !!parsed.error} onClick={send}>Send</button>
       </div>
-    </div>
+    </Modal>
+  );
+}
+
+function CancelDialog(props: { runId: string; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [err, setErr] = useState('');
+  const cancel = () => api.cancel(props.runId, reason.trim()).then(props.onDone, (e) => setErr(e.message));
+  return (
+    <Modal title="Cancel this run?" onClose={props.onClose}>
+      <p className="muted">
+        The run stops at its next step boundary and ends as <b>cancelled</b>. Steps that already finished stay in history,
+        so you can still fork from them later.
+      </p>
+      <label className="field">Reason (optional)<input value={reason} onChange={(e) => setReason(e.target.value)} autoFocus /></label>
+      {err && <div className="error-box">{err}</div>}
+      <div className="modal-actions">
+        <button onClick={props.onClose}>Keep running</button>
+        <button className="danger" onClick={cancel}>Cancel run</button>
+      </div>
+    </Modal>
   );
 }

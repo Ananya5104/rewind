@@ -92,3 +92,66 @@ export function CommandBody({ cmd }: { cmd: Command }) {
   if (cmd.output === null || cmd.output === undefined) return null;
   return <JsonView value={cmd.output} maxHeight={160} />;
 }
+
+export function Modal(props: { title: React.ReactNode; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') props.onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [props.onClose]);
+  return (
+    <div className="modal-bg" onClick={props.onClose}>
+      <div className={`modal ${props.wide ? 'wide' : ''}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        <h3>{props.title}</h3>
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
+/** Parses JSON text, returning the value or the parse error. */
+export function parseJSON(text: string): { value?: unknown; error?: string } {
+  try {
+    return { value: JSON.parse(text) };
+  } catch (e: any) {
+    return { error: e.message };
+  }
+}
+
+/** Edit a step's output and fork the run from that step. */
+export function EditDialog(props: {
+  cmd: Command;
+  initial?: unknown;
+  onCancel: () => void;
+  onSave: (v: unknown) => Promise<void>;
+}) {
+  const [text, setText] = useState(JSON.stringify(props.initial ?? props.cmd.output, null, 2));
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const parsed = parseJSON(text);
+  const save = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      await props.onSave(parsed.value);
+    } catch (e: any) {
+      setErr(e.message ?? String(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={<>Edit output of #{props.cmd.id} <span className="mono">{props.cmd.name}</span></>} onClose={props.onCancel}>
+      <p className="muted">
+        A new run will be forked: commands #0–#{props.cmd.id - 1} are reused from this run (no LLM or tool calls are repeated),
+        this step returns the value below, and everything after it runs live.
+      </p>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} aria-label="edited output JSON" />
+      {parsed.error && <div className="error-box">invalid JSON: {parsed.error}</div>}
+      {err && <div className="error-box">{err}</div>}
+      <div className="modal-actions">
+        <button onClick={props.onCancel}>Cancel</button>
+        <button className="primary" disabled={!!parsed.error || busy} onClick={save}>{busy ? 'Forking…' : 'Fork & replay'}</button>
+      </div>
+    </Modal>
+  );
+}

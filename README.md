@@ -105,6 +105,51 @@ machines reserve port ranges in the 50000s; these defaults avoid them.)
 CLI: `rewind start | list | show | signal | cancel | fork | archive | health`
 (run it inside the server container as above, or `go run ./cmd/rewind --addr localhost:7233 ...`).
 
+## The web UI
+
+`http://localhost:7280` has two parts:
+
+- **Try the agent** (`#/try`): ask the sample travel agent a question and watch
+  each LLM call and tool call arrive as a step. Then change any step's result
+  (or re-run it) and the agent replays from there, reusing the earlier steps.
+  The currency tool has a planted bug (`FX_BUG`); the page points it out and
+  offers a one-click fix-and-replay.
+- **Runs** (`#/runs`): the control panel. Status tiles and recent failures;
+  runs filtered by status, workflow type or id; **New run** starts any
+  workflow type with JSON input; each run has its timeline with the rewind
+  scrubber, fork/edit-and-replay, side-by-side compare, **Send signal** and
+  **Cancel run**; **Archive…** moves finished runs out of the hot tables.
+
+The UI talks to the server's JSON API (`internal/server/http.go`):
+`GET/POST /api/runs`, `GET /api/runs/{id}`, `POST /api/runs/{id}/fork|signal|cancel`,
+`POST /api/archive`, `GET /api/config`. For UI development: `cd ui && npm run dev`
+(Vite, proxying `/api` to `localhost:7280`).
+
+### Public demo mode
+
+To let people try it over the internet without a login:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+```
+
+This sets `REWIND_PUBLIC_MODE=1` on the server, pins the worker to the mock
+LLM (so visitors can never spend API credits), publishes only the HTTP port,
+and archives finished runs after an hour. In public mode the HTTP API:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `REWIND_PUBLIC_WORKFLOWS` | `agent,greet` | the only workflow types visitors may start (default queue only) |
+| `REWIND_PUBLIC_RATE_PER_MIN` / `REWIND_PUBLIC_BURST` | `20` / `10` | token bucket for write requests, per client IP (reads are not limited) |
+| `REWIND_TRUST_PROXY` | `0` | take the client IP from `X-Forwarded-For`; set to `1` only behind a proxy that overwrites it |
+| (fixed) | 16 KiB | maximum request body |
+| (fixed) | | `POST /api/archive` is refused |
+
+It does not authenticate anyone, and every visitor sees every run. Don't put
+private data in a public demo or connect it to a real LLM. Serve it behind a
+TLS-terminating reverse proxy, and don't expose the gRPC port, which has no
+public-mode guard.
+
 ## Guarantees
 
 What the engine guarantees, and what proves it:

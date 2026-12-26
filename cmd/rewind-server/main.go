@@ -136,8 +136,12 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	pub := server.PublicConfigFromEnv()
+	if pub.Enabled {
+		log.Info("public demo mode", "workflows", pub.Workflows, "rate_per_min", pub.RatePerMinute)
+	}
 	mux := http.NewServeMux()
-	mux.Handle("/", server.HTTPAPI(eng, srv, os.Getenv("UI_DIR"), log))
+	mux.Handle("/", server.HTTPAPI(eng, srv, os.Getenv("UI_DIR"), log, pub))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := eng.Store().Pool().Ping(r.Context()); err != nil {
 			http.Error(w, "database unavailable: "+err.Error(), http.StatusServiceUnavailable)

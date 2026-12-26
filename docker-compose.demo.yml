@@ -1,0 +1,41 @@
+# Public demo: the normal stack, locked down to be put on the internet.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+#   open http://localhost:7280   (lands on "Try the agent")
+#
+# What changes compared with docker-compose.yml:
+#   - the server runs in public mode: visitors can start only the sample
+#     workflows, writes are rate limited per IP, request bodies are capped and
+#     archiving from the UI is disabled (REWIND_PUBLIC_* variables, see README);
+#   - the worker always uses the mock LLM, whatever is in your environment, so
+#     a visitor can never spend API credits;
+#   - only the HTTP port is published. gRPC (which has no public-mode guard)
+#     and Postgres stay inside the compose network;
+#   - finished runs are archived after an hour so the hot tables stay small
+#     (shared links keep working: archived runs open read-only).
+#
+# Put it behind a TLS-terminating reverse proxy (Caddy, nginx, a cloud load
+# balancer) and set REWIND_TRUST_PROXY=1 so rate limiting sees real client
+# addresses. Without a proxy, leave it at 0: the header could be forged.
+# `!reset` needs Docker Compose 2.24 or newer.
+services:
+  postgres:
+    ports: !reset []
+
+  server:
+    environment:
+      REWIND_PUBLIC_MODE: "1"
+      REWIND_PUBLIC_WORKFLOWS: ${REWIND_PUBLIC_WORKFLOWS:-agent,greet}
+      REWIND_PUBLIC_RATE_PER_MIN: ${REWIND_PUBLIC_RATE_PER_MIN:-20}
+      REWIND_PUBLIC_BURST: ${REWIND_PUBLIC_BURST:-10}
+      REWIND_TRUST_PROXY: ${REWIND_TRUST_PROXY:-0}
+      REWIND_ARCHIVE_AFTER: ${REWIND_ARCHIVE_AFTER:-1h}
+      REWIND_MAX_BACKLOG: ${REWIND_MAX_BACKLOG:-200}
+    ports: !override
+      - "${REWIND_HTTP_PORT:-7280}:7280"
+
+  worker:
+    environment:
+      LLM_PROVIDER: mock
+      ANTHROPIC_API_KEY: ""
+      FX_BUG: "1"
